@@ -1,4 +1,4 @@
-package internal
+package queens
 
 //board[r] - column of queen in the row i
 
