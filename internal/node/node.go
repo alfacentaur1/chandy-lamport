@@ -15,8 +15,8 @@ import (
 	"chandy-lamport-global-snapshot/internal/transport"
 )
 
-// stepInterval is how often the node does one step of local work.
-const stepInterval = 500 * time.Millisecond
+// defaultStepInterval is how often the node does one step of local work.
+const defaultStepInterval = 500 * time.Millisecond
 
 // Node is one process of the distributed system.
 //
@@ -27,11 +27,14 @@ type Node struct {
 	ID        string
 	Neighbors map[string]bool
 
-	tr      transport.Transport
-	log     *slog.Logger
-	clock   logging.Clock
-	cmds    chan func()   // work submitted by other goroutines
-	stopped chan struct{} // closed when Run returns
+	tr             transport.Transport
+	log            *slog.Logger
+	clock          logging.Clock
+	cmds           chan func()   // work submitted by other goroutines
+	stopped        chan struct{} // closed when Run returns
+	app            AppState
+	waitingForWork bool          // a WORK_REQUEST is out, no answer yet
+	stepInterval   time.Duration // how often step runs; tests make it shorter
 }
 
 // New creates a node with the given ID and neighbors. It does not
@@ -49,6 +52,8 @@ func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger
 		log:       log,
 		cmds:      make(chan func()),
 		stopped:   make(chan struct{}),
+
+		stepInterval: defaultStepInterval,
 	}
 }
 
@@ -63,7 +68,7 @@ func (n *Node) Run(ctx context.Context) error {
 		return err
 	}
 
-	ticker := time.NewTicker(stepInterval)
+	ticker := time.NewTicker(n.stepInterval)
 	defer ticker.Stop()
 
 	n.log.Info("START", "lc", n.clock.Tick(), "neighbors", n.neighborList())
@@ -134,25 +139,14 @@ func (n *Node) handle(m transport.Msg) {
 
 	switch m.Type {
 	case transport.TypeWorkRequest:
-		// TODO: hand over part of the pending tasks
+		n.onWorkRequest(m)
 	case transport.TypeTask:
-		// TODO: add received boards to pending tasks
+		n.onTask(m)
 	case transport.TypeMark:
 		// TODO: Chandy-Lamport
 	default:
 		n.log.Warn("unknown message type", "lc", lc, "from", m.From, "type", m.Type)
 	}
-}
-
-// step does one unit of local work. Called periodically by Run.
-// For now it only asks a random neighbor for work, to show that
-// messages flow; the n-queens computation will go here.
-func (n *Node) step() {
-	to, ok := n.randomNeighbor()
-	if !ok {
-		return
-	}
-	n.send(to, transport.Msg{Type: transport.TypeWorkRequest})
 }
 
 // randomNeighbor returns a random neighbor, or false if there is none.

@@ -31,4 +31,5 @@ type Msg struct {
 	SnapshotID int      `json:"snapshotId,omitempty"` // MARK, and to discard stale messages
 	Boards     [][]int  `json:"boards,omitempty"`     // TASK: boards handed over
 	Neighbors  []string `json:"neighbors,omitempty"`  // HEARTBEAT, CONNECT_ACK, LEAVE
+	N          int      `json:"n,omitempty"`          // TASK: board size
 }
