@@ -33,8 +33,11 @@ func (n *Node) startCompute(size int) bool {
 }
 
 // StartCompute runs startCompute in the event loop. Safe to call from other goroutines.
+// It returns false if the node has stopped or refused to start.
 func (n *Node) StartCompute(size int) bool {
-	return n.Do(func() { n.startCompute(size) })
+	started := false
+	ok := n.Do(func() { started = n.startCompute(size) })
+	return ok && started
 }
 
 // step processes one board, or asks a neighbor for work if there is none.
