@@ -7,42 +7,37 @@ import (
 	"chandy-lamport-global-snapshot/internal/transport"
 )
 
-// AppState is the node's part of the distributed n-queens computation.
-//
-// Pending is used as a stack: the node works on the last board (depth
-// first search, so the stack stays small) and gives away boards from
-// the beginning, which are closest to the root and therefore carry the
-// most work.
+// AppState is the node's part of the n-queens computation.
+// Pending is a stack: work is taken from the end, given away from the start.
 type AppState struct {
-	N         int     // board size
-	Pending   [][]int // boards waiting to be processed
-	Solutions int     // complete solutions found by this node
-	Created   int     // boards this node created (children pushed to Pending)
-	Processed int     // boards this node took from Pending and processed
+	N         int
+	Pending   [][]int
+	Solutions int
+	Created   int
+	Processed int
 }
 
-// startCompute starts a new computation of the n-queens problem for
-// a board of size size. The node starts with a single empty board,
-// the root of the search tree.
-func (n *Node) startCompute(size int) {
+// startCompute starts a new computation with a single empty board.
+// It refuses to start while this node still has work.
+func (n *Node) startCompute(size int) bool {
+	if len(n.app.Pending) > 0 {
+		n.log.Warn("COMPUTE_START refused, computation in progress", "lc", n.clock.Now())
+		return false
+	}
 	n.app = AppState{
 		N:       size,
 		Pending: [][]int{{}},
 	}
 	n.log.Info("COMPUTE_START", "lc", n.clock.Tick(), "n", size)
+	return true
 }
 
-// StartCompute starts the computation from another goroutine (main,
-// REST handler). It runs startCompute inside the event loop through Do
-// and returns false if the node has already stopped.
+// StartCompute runs startCompute in the event loop. Safe to call from other goroutines.
 func (n *Node) StartCompute(size int) bool {
 	return n.Do(func() { n.startCompute(size) })
 }
 
-// step does one unit of local work. Called periodically by Run.
-// If the node has work, it processes one board. Otherwise it asks
-// a random neighbor for work, but only if it is not already waiting
-// for an answer to an earlier request.
+// step processes one board, or asks a neighbor for work if there is none.
 func (n *Node) step() {
 	if len(n.app.Pending) > 0 {
 		n.processTask()
@@ -52,7 +47,7 @@ func (n *Node) step() {
 		return
 	}
 
-	to, ok := n.randomNeighbor()
+	to, ok := n.randomNeighbor() // if node has neighbor
 	if !ok {
 		return
 	}
@@ -60,9 +55,8 @@ func (n *Node) step() {
 	n.send(to, transport.Msg{Type: transport.TypeWorkRequest})
 }
 
-// processTask takes the last board from Pending and processes it:
-// a complete board is a solution, otherwise its valid children are
-// pushed back to Pending.
+// processTask takes the last board and either counts it as a solution
+// or pushes its children back to Pending.
 func (n *Node) processTask() {
 	last := len(n.app.Pending) - 1
 	board := n.app.Pending[last]
@@ -80,12 +74,10 @@ func (n *Node) processTask() {
 	n.app.Pending = append(n.app.Pending, kids...)
 }
 
-// onWorkRequest answers a WORK_REQUEST. If the node has at least two
-// boards, it sends half of them, taken from the beginning of Pending,
-// to the requester. Otherwise it sends an empty TASK, so the requester
-// knows it can ask someone else.
+// onWorkRequest sends half of Pending to the requester, or an empty TASK
+// if there is not enough work.
 func (n *Node) onWorkRequest(m transport.Msg) {
-	if len(n.app.Pending) < 2 {
+	if len(n.app.Pending) < 2 { // node has less than 2 items in todos queue, send empty message
 		n.send(m.From, transport.Msg{Type: transport.TypeTask})
 		return
 	}
@@ -95,12 +87,10 @@ func (n *Node) onWorkRequest(m transport.Msg) {
 	n.app.Pending = n.app.Pending[half:]
 
 	n.send(m.From, transport.Msg{Type: transport.TypeTask, N: n.app.N, Boards: given})
-	// Now() is the timestamp send just put on the message.
 	n.log.Info("TASK_SENT", "lc", n.clock.Now(), "to", m.From, "count", len(given))
 }
 
-// onTask handles a TASK, the answer to our WORK_REQUEST. The request
-// is no longer pending. Received boards are added to Pending.
+// onTask adds received boards to Pending and ends waiting for work.
 func (n *Node) onTask(m transport.Msg) {
 	n.waitingForWork = false
 	if len(m.Boards) == 0 {
@@ -109,6 +99,5 @@ func (n *Node) onTask(m transport.Msg) {
 
 	n.app.N = m.N
 	n.app.Pending = append(n.app.Pending, m.Boards...)
-	// handle already updated the clock for this message.
 	n.log.Info("TASK_RECV", "lc", n.clock.Now(), "from", m.From, "count", len(m.Boards))
 }
