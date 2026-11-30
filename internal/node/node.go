@@ -35,6 +35,8 @@ type Node struct {
 	app            AppState
 	waitingForWork bool          // a WORK_REQUEST is out, no answer yet
 	stepInterval   time.Duration // how often step runs; tests make it shorter
+	snap           snapshot      // running snapshot, zero value = none
+	lastSnapID     int           // ID of the last finished snapshot
 }
 
 // New creates a node with the given ID and neighbors. It does not
@@ -139,11 +141,13 @@ func (n *Node) handle(m transport.Msg) {
 
 	switch m.Type {
 	case transport.TypeWorkRequest:
+		n.recordIfNeeded(m)
 		n.onWorkRequest(m)
 	case transport.TypeTask:
+		n.recordIfNeeded(m)
 		n.onTask(m)
 	case transport.TypeMark:
-		// TODO: Chandy-Lamport
+		n.onMark(m)
 	default:
 		n.log.Warn("unknown message type", "lc", lc, "from", m.From, "type", m.Type)
 	}

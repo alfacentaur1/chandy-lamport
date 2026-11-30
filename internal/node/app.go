@@ -9,12 +9,13 @@ import (
 
 // AppState is the node's part of the n-queens computation.
 // Pending is a stack: work is taken from the end, given away from the start.
+// Σ Created + 1 = Σ Processed + Σ |Pending| + on the way
 type AppState struct {
-	N         int
-	Pending   [][]int
-	Solutions int
-	Created   int
-	Processed int
+	N         int     // chess board size
+	Pending   [][]int // queue of chessboards to process
+	Solutions int     // how many solutions has node found
+	Created   int     // how many chessboards has node created
+	Processed int     // chessboards processed
 }
 
 // startCompute starts a new computation with a single empty board.
@@ -25,8 +26,8 @@ func (n *Node) startCompute(size int) bool {
 		return false
 	}
 	n.app = AppState{
-		N:       size,
-		Pending: [][]int{{}},
+		N:       size,        // sets board size to size
+		Pending: [][]int{{}}, // empty board start
 	}
 	n.log.Info("COMPUTE_START", "lc", n.clock.Tick(), "n", size)
 	return true
