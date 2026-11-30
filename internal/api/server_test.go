@@ -1,0 +1,217 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"chandy-lamport-global-snapshot/internal/node"
+	"chandy-lamport-global-snapshot/internal/transport"
+)
+
+// testEnv is node A (neighbor B, which is not running) on an in-memory
+// network, with an HTTP server for its API.
+type testEnv struct {
+	srv      *httptest.Server
+	api      *Server
+	killed   chan struct{} // closed when the API calls stop (POST /kill)
+	stopNode func()        // stops the node's event loop and waits for it
+}
+
+func newTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+
+	tr := transport.NewMemory(0)
+	n := node.New("A", []string{"B"}, tr, slog.New(slog.DiscardHandler))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan struct{})
+	go func() {
+		n.Run(ctx)
+		close(runDone)
+	}()
+	stopNode := func() {
+		cancel()
+		<-runDone
+	}
+
+	killed := make(chan struct{})
+	s := New(n, func() { close(killed) }, slog.New(slog.DiscardHandler))
+	srv := httptest.NewServer(s.Handler())
+
+	t.Cleanup(func() {
+		srv.Close()
+		stopNode()
+		tr.Close()
+	})
+	return &testEnv{srv: srv, api: s, killed: killed, stopNode: stopNode}
+}
+
+// call sends a request and returns the status code and, for error
+// responses, the error code from the JSON body.
+func call(t *testing.T, srv *httptest.Server, method, path string) (int, string) {
+	t.Helper()
+
+	req, err := http.NewRequest(method, srv.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 400 {
+		return resp.StatusCode, ""
+	}
+	var body errorBody
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("%s %s: error body is not JSON: %v", method, path, err)
+	}
+	if body.Error.Message == "" {
+		t.Errorf("%s %s: error message is empty", method, path)
+	}
+	return resp.StatusCode, body.Error.Code
+}
+
+// request is one step of a test: a request and the expected answer.
+type request struct {
+	method, path string
+	status       int
+	code         string // "" for success
+}
+
+// run sends the requests in order and checks each answer.
+func run(t *testing.T, srv *httptest.Server, reqs []request) {
+	t.Helper()
+	for _, r := range reqs {
+		status, code := call(t, srv, r.method, r.path)
+		if status != r.status || code != r.code {
+			t.Errorf("%s %s = %d %q, want %d %q", r.method, r.path, status, code, r.status, r.code)
+		}
+	}
+}
+
+func TestStatus(t *testing.T) {
+	env := newTestEnv(t)
+
+	resp, err := env.srv.Client().Get(env.srv.URL + "/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status code = %d, want 200", resp.StatusCode)
+	}
+	var st node.Status
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if st.ID != "A" {
+		t.Errorf("ID = %q, want A", st.ID)
+	}
+}
+
+func TestCompute(t *testing.T) {
+	env := newTestEnv(t)
+	run(t, env.srv, []request{
+		{"POST", "/compute", 400, "BAD_REQUEST"},
+		{"POST", "/compute?n=abc", 400, "BAD_REQUEST"},
+		{"POST", "/compute?n=0", 400, "BAD_REQUEST"},
+		{"POST", "/compute?n=8", 200, ""},
+		// The node steps every 500 ms, so it still has work.
+		{"POST", "/compute?n=8", 409, "COMPUTE_RUNNING"},
+	})
+}
+
+func TestSnapshot(t *testing.T) {
+	env := newTestEnv(t)
+	run(t, env.srv, []request{
+		{"POST", "/snapshot?id=x", 400, "BAD_REQUEST"},
+		{"POST", "/snapshot?id=1", 202, ""},
+		// B never answers with MARK, so snapshot 1 keeps running.
+		{"POST", "/snapshot?id=2", 409, "SNAPSHOT_RUNNING"},
+	})
+}
+
+func TestSnapshotOld(t *testing.T) {
+	// A node without neighbors finishes a snapshot at once.
+	tr := transport.NewMemory(0)
+	defer tr.Close()
+	n := node.New("A", nil, tr, slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go n.Run(ctx)
+
+	srv := httptest.NewServer(New(n, func() {}, slog.New(slog.DiscardHandler)).Handler())
+	defer srv.Close()
+
+	run(t, srv, []request{
+		{"POST", "/snapshot?id=1", 202, ""},
+		{"POST", "/snapshot?id=1", 409, "SNAPSHOT_OLD"},
+	})
+}
+
+func TestNotImplemented(t *testing.T) {
+	env := newTestEnv(t)
+	run(t, env.srv, []request{
+		{"GET", "/snapshot/last", 501, "NOT_IMPLEMENTED"},
+		{"POST", "/delay", 501, "NOT_IMPLEMENTED"},
+		{"POST", "/join", 501, "NOT_IMPLEMENTED"},
+		{"POST", "/leave", 501, "NOT_IMPLEMENTED"},
+	})
+}
+
+func TestNotFound(t *testing.T) {
+	env := newTestEnv(t)
+	run(t, env.srv, []request{
+		{"GET", "/nothing", 404, "NOT_FOUND"},
+		{"GET", "/", 404, "NOT_FOUND"},
+	})
+}
+
+func TestNodeStopped(t *testing.T) {
+	env := newTestEnv(t)
+	env.stopNode()
+
+	run(t, env.srv, []request{
+		{"GET", "/status", 503, "NODE_STOPPED"},
+		{"POST", "/compute?n=8", 503, "NODE_STOPPED"},
+		{"POST", "/snapshot?id=1", 503, "NODE_STOPPED"},
+	})
+}
+
+func TestKill(t *testing.T) {
+	env := newTestEnv(t)
+	run(t, env.srv, []request{{"POST", "/kill", 200, ""}})
+
+	select {
+	case <-env.killed:
+	case <-time.After(2 * time.Second):
+		t.Error("kill did not call stop")
+	}
+}
+
+// A panic in a handler must give 500 and must not stop the server.
+func TestPanicRecovered(t *testing.T) {
+	env := newTestEnv(t)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /panic", func(w http.ResponseWriter, r *http.Request) {
+		panic("boom")
+	})
+	mux.HandleFunc("GET /status", env.api.status)
+	srv := httptest.NewServer(env.api.middleware(mux))
+	defer srv.Close()
+
+	run(t, srv, []request{
+		{"GET", "/panic", 500, "INTERNAL"},
+		{"GET", "/status", 200, ""},
+	})
+}

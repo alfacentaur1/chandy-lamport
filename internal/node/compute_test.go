@@ -66,8 +66,8 @@ func TestDistributedCompute(t *testing.T) {
 		}
 	}()
 
-	if !nodes[0].StartCompute(8) {
-		t.Fatal("StartCompute failed")
+	if err := nodes[0].StartCompute(8); err != nil {
+		t.Fatalf("StartCompute: %v", err)
 	}
 
 	// There is no termination detection yet (it will come from the

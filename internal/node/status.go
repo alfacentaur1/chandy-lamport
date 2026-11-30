@@ -1,0 +1,40 @@
+package node
+
+// Status is a read-only view of the node's state, returned by GET /status.
+type Status struct {
+	ID             string   `json:"id"`
+	Neighbors      []string `json:"neighbors"`
+	Clock          int      `json:"clock"`
+	N              int      `json:"n"`
+	Pending        int      `json:"pending"`
+	Solutions      int      `json:"solutions"`
+	WaitingForWork bool     `json:"waitingForWork"`
+	SnapshotActive bool     `json:"snapshotActive"`
+	SnapshotID     int      `json:"snapshotId"`     // running snapshot, 0 if none
+	LastSnapshotID int      `json:"lastSnapshotId"` // last finished snapshot
+}
+
+// Status returns the node's current state. It reads the state inside
+// the event loop through Do, so it is safe to call from other goroutines.
+// It returns ErrStopped if the node has stopped.
+func (n *Node) Status() (Status, error) {
+	var st Status
+	ok := n.Do(func() {
+		st = Status{
+			ID:             n.ID,
+			Neighbors:      n.neighborList(),
+			Clock:          n.clock.Now(),
+			N:              n.app.N,
+			Pending:        len(n.app.Pending),
+			Solutions:      n.app.Solutions,
+			WaitingForWork: n.waitingForWork,
+			SnapshotActive: n.snapshotActive(),
+			SnapshotID:     n.snap.id,
+			LastSnapshotID: n.lastSnapID,
+		}
+	})
+	if !ok {
+		return Status{}, ErrStopped
+	}
+	return st, nil
+}

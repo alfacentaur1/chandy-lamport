@@ -63,31 +63,29 @@ func (n *Node) sendMarks() {
 }
 
 // startSnapshot starts snapshot id with this node as the initiator.
-func (n *Node) startSnapshot(id int) bool {
+func (n *Node) startSnapshot(id int) error {
 	if n.snapshotActive() {
 		n.log.Warn("SNAPSHOT_START refused, snapshot running", "lc", n.clock.Now(), "snapshot", n.snap.id)
-		return false
+		return ErrSnapshotRunning
 	}
 	if id <= n.lastSnapID {
 		n.log.Warn("SNAPSHOT_START refused, old ID", "lc", n.clock.Now(), "snapshot", id, "last", n.lastSnapID)
-		return false
+		return ErrSnapshotOld
 	}
 	n.log.Info("SNAPSHOT_START", "lc", n.clock.Tick(), "snapshot", id)
 	n.beginSnapshot(id, "")
 	n.checkDone()
-	return true
+	return nil
 }
 
 // StartSnapshot runs startSnapshot in the event loop. Safe to call from
-// other goroutines.
-// will be called from REST later
-func (n *Node) StartSnapshot(id int) bool {
-	started := false
-	ok := n.Do(func() { started = n.startSnapshot(id) })
-	if ok == false {
-		return false
+// other goroutines. It returns ErrStopped if the node has stopped.
+func (n *Node) StartSnapshot(id int) error {
+	var err error
+	if !n.Do(func() { err = n.startSnapshot(id) }) {
+		return ErrStopped
 	}
-	return started
+	return err
 }
 
 // onMark handles a received MARK.
