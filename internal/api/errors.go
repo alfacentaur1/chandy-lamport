@@ -1,0 +1,72 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"chandy-lamport-global-snapshot/internal/node"
+)
+
+// errBadRequest is an error in the request parameters.
+type errBadRequest struct {
+	msg string
+}
+
+func (e errBadRequest) Error() string { return e.msg }
+
+// Errors of the API itself.
+var (
+	errNotImplemented = errors.New("not implemented yet")
+	errNotFound       = errors.New("no such endpoint")
+)
+
+// errorBody is the JSON shape of every error response:
+//
+//	{"error": {"code": "SNAPSHOT_RUNNING", "message": "..."}}
+type errorBody struct {
+	Error errorDetail `json:"error"`
+}
+
+type errorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// writeErr writes err as a JSON error response. It is the only place
+// where errors are mapped to HTTP status codes. Unknown errors become
+// 500 with a generic message; the details go only to the log.
+func (s *Server) writeErr(w http.ResponseWriter, err error) {
+	status, code, msg := http.StatusInternalServerError, "INTERNAL", "internal error"
+
+	var bad errBadRequest
+	switch {
+	case errors.As(err, &bad):
+		status, code, msg = http.StatusBadRequest, "BAD_REQUEST", bad.msg
+	case errors.Is(err, node.ErrStopped):
+		status, code, msg = http.StatusServiceUnavailable, "NODE_STOPPED", err.Error()
+	case errors.Is(err, node.ErrComputeRunning):
+		status, code, msg = http.StatusConflict, "COMPUTE_RUNNING", err.Error()
+	case errors.Is(err, node.ErrSnapshotRunning):
+		status, code, msg = http.StatusConflict, "SNAPSHOT_RUNNING", err.Error()
+	case errors.Is(err, node.ErrSnapshotOld):
+		status, code, msg = http.StatusConflict, "SNAPSHOT_OLD", err.Error()
+	case errors.Is(err, errNotImplemented):
+		status, code, msg = http.StatusNotImplemented, "NOT_IMPLEMENTED", err.Error()
+	case errors.Is(err, errNotFound):
+		status, code, msg = http.StatusNotFound, "NOT_FOUND", err.Error()
+	default:
+		s.log.Error("API internal error", "err", err)
+	}
+
+	writeJSON(w, status, errorBody{Error: errorDetail{Code: code, Message: msg}})
+}
+
+// intParam returns the query parameter name as a positive integer.
+func intParam(r *http.Request, name string) (int, error) {
+	v, err := strconv.Atoi(r.URL.Query().Get(name))
+	if err != nil || v < 1 {
+		return 0, errBadRequest{"query parameter " + name + " must be a positive integer"}
+	}
+	return v, nil
+}

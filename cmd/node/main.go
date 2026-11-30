@@ -89,7 +89,7 @@ func run() error {
 	n := node.New(*id, neighbors, tr, log)
 
 	// REST API. POST /kill calls stop, which cancels ctx and ends Run.
-	srv := &http.Server{Addr: addr, Handler: api.New(n, stop).Handler()}
+	srv := &http.Server{Addr: addr, Handler: api.New(n, stop, log).Handler()}
 	go func() {
 		log.Info("API listening", "addr", addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

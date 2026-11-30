@@ -3,24 +3,26 @@ package api
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
-	"strconv"
 
 	"chandy-lamport-global-snapshot/internal/node"
 )
 
 // Server serves the REST API of one node.
 type Server struct {
-	node *node.Node // node on which are operations called
-	stop func()     // stops the node, used by POST /kill
+	node *node.Node   // node on which are operations called
+	stop func()       // stops the node, used by POST /kill
+	log  *slog.Logger // request log and internal errors
 }
 
 // New returns a Server for n. stop is called by POST /kill.
-func New(n *node.Node, stop func()) *Server {
-	return &Server{node: n, stop: stop}
+func New(n *node.Node, stop func(), log *slog.Logger) *Server {
+	return &Server{node: n, stop: stop, log: log}
 }
 
-// Handler returns the HTTP handler with all routes.
+// Handler returns the HTTP handler with all routes, wrapped in the
+// logging and panic-recovery middleware.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
@@ -42,16 +44,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /leave", s.leave) // TODO
 	mux.HandleFunc("POST /kill", s.kill)
 
-	return mux
+	// Everything else, registered last.
+	mux.HandleFunc("/", s.notFound)
+
+	return s.middleware(mux)
 }
 
 // status returns the current state of the node.
 //
 //	GET /status
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.node.Status()
-	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "node stopped")
+	st, err := s.node.Status()
+	if err != nil {
+		s.writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
@@ -61,13 +66,13 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 //
 //	POST /compute?n=8
 func (s *Server) compute(w http.ResponseWriter, r *http.Request) {
-	size, err := strconv.Atoi(r.URL.Query().Get("n"))
-	if err != nil || size < 1 {
-		writeError(w, http.StatusBadRequest, "query parameter n must be a positive integer")
+	size, err := intParam(r, "n")
+	if err != nil {
+		s.writeErr(w, err)
 		return
 	}
-	if !s.node.StartCompute(size) {
-		writeError(w, http.StatusConflict, "computation not started")
+	if err := s.node.StartCompute(size); err != nil {
+		s.writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"started": true, "n": size})
@@ -80,13 +85,13 @@ func (s *Server) compute(w http.ResponseWriter, r *http.Request) {
 // The id parameter is temporary; later the ID will come from the
 // node's Lamport clock.
 func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(r.URL.Query().Get("id"))
-	if err != nil || id < 1 {
-		writeError(w, http.StatusBadRequest, "query parameter id must be a positive integer")
+	id, err := intParam(r, "id")
+	if err != nil {
+		s.writeErr(w, err)
 		return
 	}
-	if !s.node.StartSnapshot(id) {
-		writeError(w, http.StatusConflict, "snapshot not started (one is running, or id is not new)")
+	if err := s.node.StartSnapshot(id); err != nil {
+		s.writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true, "snapshot": id})
@@ -99,7 +104,7 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 // TODO: keep the last SnapshotResult in the node (set in checkDone)
 // and return it here.
 func (s *Server) lastSnapshot(w http.ResponseWriter, r *http.Request) {
-	writeError(w, http.StatusNotImplemented, "not implemented yet")
+	s.writeErr(w, errNotImplemented)
 }
 
 // delay sets an artificial delay for sending and receiving messages,
@@ -110,7 +115,7 @@ func (s *Server) lastSnapshot(w http.ResponseWriter, r *http.Request) {
 // TODO: parse with time.ParseDuration, store in the node through Do,
 // sleep before send / before handle.
 func (s *Server) delay(w http.ResponseWriter, r *http.Request) {
-	writeError(w, http.StatusNotImplemented, "not implemented yet")
+	s.writeErr(w, errNotImplemented)
 }
 
 // join connects this node to the system through an existing node.
@@ -120,7 +125,7 @@ func (s *Server) delay(w http.ResponseWriter, r *http.Request) {
 // TODO: send CONNECT to the given node, add it as a neighbor,
 // connect to one more of its neighbors.
 func (s *Server) join(w http.ResponseWriter, r *http.Request) {
-	writeError(w, http.StatusNotImplemented, "not implemented yet")
+	s.writeErr(w, errNotImplemented)
 }
 
 // leave disconnects this node gracefully: hands its pending boards to
@@ -131,7 +136,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 // TODO: wait for a running snapshot, send TASK with Pending to a
 // neighbor, send LEAVE with the neighbor list, then stop.
 func (s *Server) leave(w http.ResponseWriter, r *http.Request) {
-	writeError(w, http.StatusNotImplemented, "not implemented yet")
+	s.writeErr(w, errNotImplemented)
 }
 
 // kill stops the node at once, without telling anyone (simulated crash).
@@ -142,14 +147,14 @@ func (s *Server) kill(w http.ResponseWriter, r *http.Request) {
 	go s.stop() // after the response is sent
 }
 
+// notFound answers requests to unknown paths.
+func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
+	s.writeErr(w, errNotFound)
+}
+
 // writeJSON writes v as a JSON response with the given status code.
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-// writeError writes {"error": msg} with the given status code.
-func writeError(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, map[string]string{"error": msg})
 }
