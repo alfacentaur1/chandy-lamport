@@ -41,6 +41,7 @@ func (n *Node) beginSnapshot(id int, from string) {
 		recording: make(map[string]bool),
 		chRec:     make(map[string][]transport.Msg),
 	}
+	// set channels to record them
 	for _, nb := range n.neighborList() {
 		n.snap.recording[nb] = nb != from // channel from the MARK sender is empty
 	}
@@ -90,17 +91,76 @@ func (n *Node) StartSnapshot(id int) bool {
 }
 
 // onMark handles a received MARK.
+// First MARK: save state, record other channels, send MARKs.
+// Next MARK: stop recording the channel it came from.
 func (n *Node) onMark(m transport.Msg) {
-	// TODO
+	if !n.snapshotActive() { // first MARK of this snapshot
+		if m.SnapshotID <= n.lastSnapID { // old snapshot
+			n.log.Warn("MARK ignored, old snapshot", "lc", n.clock.Now(),
+				"snapshot", m.SnapshotID, "from", m.From)
+			return
+		}
+		n.log.Info("MARK_RECV", "lc", n.clock.Now(),
+			"snapshot", m.SnapshotID, "from", m.From, "first", true)
+		n.beginSnapshot(m.SnapshotID, m.From)
+		n.checkDone()
+		return
+	}
+
+	// snapshot running: this MARK closes one channel
+	if m.SnapshotID != n.snap.id || !n.snap.recording[m.From] {
+		n.log.Warn("MARK ignored", "lc", n.clock.Now(),
+			"snapshot", m.SnapshotID, "running", n.snap.id, "from", m.From)
+		return
+	}
+	n.snap.recording[m.From] = false
+	n.log.Info("MARK_RECV", "lc", n.clock.Now(),
+		"snapshot", m.SnapshotID, "from", m.From,
+		"first", false, "recorded", len(n.snap.chRec[m.From]))
+	n.checkDone()
 }
 
 // recordIfNeeded records m if it arrived on a channel being recorded.
 func (n *Node) recordIfNeeded(m transport.Msg) {
-	// TODO
+	if !n.snap.recording[m.From] { // if we are not recording input channel, dump it
+		return
+	}
+	n.snap.chRec[m.From] = append(n.snap.chRec[m.From], m) // if we are recording the channel, ad it to queue
+	n.log.Debug("RECORDED", "lc", n.clock.Now(), "snapshot", n.snap.id, "channel", m.From, "type", m.Type)
 }
 
 // checkDone sends the result to the collector once MARK has arrived
 // on every incoming channel, and resets the snapshot state.
 func (n *Node) checkDone() {
-	// TODO
+	if !n.snapshotActive() { // snapshot not active, nothing to finish
+		return
+	}
+	for _, on := range n.snap.recording { // if we are recording on any channel, not passed
+		if on {
+			return
+		}
+	}
+	// we have received mark from every neighbor
+	s := n.snap.saved
+	result := transport.SnapshotResult{
+		Node:      n.ID,
+		N:         s.N,
+		Pending:   s.Pending,
+		Solutions: s.Solutions,
+		Created:   s.Created,
+		Processed: s.Processed,
+		Channels:  n.snap.chRec,
+	}
+	// send the snapshot to collector
+	n.send(transport.CollectorID, transport.Msg{
+		Type:       transport.TypeSnapshotResult,
+		SnapshotID: n.snap.id,
+		Snapshot:   &result,
+	})
+	n.log.Info("SNAPSHOT_DONE", "lc", n.clock.Now(), "snapshot", n.snap.id)
+
+	n.lastSnapID = n.snap.id
+
+	// cleanup
+	n.snap = snapshot{}
 }
