@@ -16,8 +16,8 @@ type Status struct {
 
 // Status returns the node's current state. It reads the state inside
 // the event loop through Do, so it is safe to call from other goroutines.
-// It returns false if the node has stopped.
-func (n *Node) Status() (Status, bool) {
+// It returns ErrStopped if the node has stopped.
+func (n *Node) Status() (Status, error) {
 	var st Status
 	ok := n.Do(func() {
 		st = Status{
@@ -33,5 +33,8 @@ func (n *Node) Status() (Status, bool) {
 			LastSnapshotID: n.lastSnapID,
 		}
 	})
-	return st, ok
+	if !ok {
+		return Status{}, ErrStopped
+	}
+	return st, nil
 }

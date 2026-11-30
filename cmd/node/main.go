@@ -108,7 +108,11 @@ func run() error {
 	if *compute > 0 {
 		// StartCompute waits until the event loop runs it, so it has
 		// to be called from its own goroutine, before Run blocks.
-		go n.StartCompute(*compute)
+		go func() {
+			if err := n.StartCompute(*compute); err != nil {
+				log.Warn("compute not started", "err", err)
+			}
+		}()
 	}
 
 	if err := n.Run(ctx); err != nil {
