@@ -1,0 +1,176 @@
+// Package node implements one process of the distributed system:
+// its event loop, the n-queens computation and the Chandy-Lamport
+// snapshot.
+package node
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"math/rand/v2"
+	"slices"
+	"time"
+
+	"chandy-lamport-global-snapshot/internal/logging"
+	"chandy-lamport-global-snapshot/internal/transport"
+)
+
+// defaultStepInterval is how often the node does one step of local work.
+const defaultStepInterval = 500 * time.Millisecond
+
+// Node is one process of the distributed system.
+//
+// All fields are read and written only by the goroutine running Run
+// (the event loop). Other goroutines, such as REST handlers, must not
+// touch them directly; they submit work through Do instead.
+type Node struct {
+	ID        string
+	Neighbors map[string]bool
+
+	tr             transport.Transport
+	log            *slog.Logger
+	clock          logging.Clock
+	cmds           chan func()   // work submitted by other goroutines
+	stopped        chan struct{} // closed when Run returns
+	app            AppState
+	waitingForWork bool          // a WORK_REQUEST is out, no answer yet
+	stepInterval   time.Duration // how often step runs; tests make it shorter
+	snap           snapshot      // running snapshot, zero value = none
+	lastSnapID     int           // ID of the last finished snapshot
+}
+
+// New creates a node with the given ID and neighbors. It does not
+// start it; call Run for that.
+func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger) *Node {
+	neighMap := make(map[string]bool, len(neighbors))
+	for _, nb := range neighbors {
+		neighMap[nb] = true
+	}
+
+	return &Node{
+		ID:        id,
+		Neighbors: neighMap,
+		tr:        tr,
+		log:       log,
+		cmds:      make(chan func()),
+		stopped:   make(chan struct{}),
+
+		stepInterval: defaultStepInterval,
+	}
+}
+
+// Run is the event loop. It receives messages, does periodic work
+// and executes commands submitted through Do, one at a time, until
+// ctx is cancelled or the transport closes.
+func (n *Node) Run(ctx context.Context) error {
+	defer close(n.stopped)
+
+	msgs, err := n.tr.Consume(n.ID) // rabbitmq sub
+	if err != nil {
+		return err
+	}
+
+	ticker := time.NewTicker(n.stepInterval)
+	defer ticker.Stop()
+
+	n.log.Info("START", "lc", n.clock.Tick(), "neighbors", n.neighborList())
+
+	for { // same as while true
+		select { // wait for event
+		case m, ok := <-msgs: // msg arrived
+			if !ok {
+				n.log.Error("STOP transport closed", "lc", n.clock.Tick())
+				return errors.New("transport closed")
+			}
+			n.handle(m)
+
+		case <-ticker.C: // 500ms passed
+			n.step()
+
+		case f := <-n.cmds: // do func
+			f()
+
+		case <-ctx.Done(): // ctrl c
+			n.log.Info("STOP", "lc", n.clock.Tick())
+			return nil
+		}
+	}
+}
+
+// Do runs f inside the event loop and waits until it has finished.
+// It is the only safe way for other goroutines (REST handlers) to
+// read or change the node. It returns false if the node has stopped.
+// Do must not be called from the event loop itself.
+func (n *Node) Do(f func()) bool {
+	done := make(chan struct{})
+	wrapped := func() { // wrap
+		f()
+		close(done)
+	}
+
+	select { // give func to event loop chan
+	case n.cmds <- wrapped:
+	case <-n.stopped:
+		return false
+	}
+
+	select {
+	case <-done:
+		return true
+	case <-n.stopped:
+		return false
+	}
+}
+
+// send stamps m with the node ID and the logical time and sends it.
+func (n *Node) send(to string, m transport.Msg) {
+	m.From = n.ID
+	m.Clock = n.clock.Tick()
+
+	if err := n.tr.Send(to, m); err != nil {
+		n.log.Error("SEND failed", "lc", m.Clock, "to", to, "type", m.Type, "err", err)
+		return
+	}
+	n.log.Debug("SEND", "lc", m.Clock, "to", to, "type", m.Type)
+}
+
+// handle processes one received message.
+func (n *Node) handle(m transport.Msg) {
+	lc := n.clock.Update(m.Clock)
+	n.log.Debug("RECV", "lc", lc, "from", m.From, "type", m.Type)
+
+	switch m.Type {
+	case transport.TypeWorkRequest:
+		n.recordIfNeeded(m)
+		n.onWorkRequest(m)
+	case transport.TypeTask:
+		n.recordIfNeeded(m)
+		n.onTask(m)
+	case transport.TypeMark:
+		n.onMark(m)
+	default:
+		n.log.Warn("unknown message type", "lc", lc, "from", m.From, "type", m.Type)
+	}
+}
+
+// randomNeighbor returns a random neighbor, or false if there is none.
+func (n *Node) randomNeighbor() (string, bool) {
+	list := n.neighborList()
+	if len(list) == 0 {
+		return "", false
+	}
+	return list[rand.IntN(len(list))], true
+}
+
+// neighborList returns the IDs of the node's neighbors, sorted so
+// that log output is deterministic.
+func (n *Node) neighborList() []string {
+	list := make([]string, 0, len(n.Neighbors))
+	for id, ok := range n.Neighbors {
+		if ok {
+			list = append(list, id)
+		}
+	}
+	slices.Sort(list)
+	return list
+}

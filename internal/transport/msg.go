@@ -12,7 +12,8 @@ const (
 	TypeWorkRequest MsgType = "WORK_REQUEST" // "I have no work, send me some"
 
 	// Snapshot (Chandy-Lamport).
-	TypeMark MsgType = "MARK"
+	TypeMark           MsgType = "MARK"
+	TypeSnapshotResult MsgType = "SNAPSHOT_RESULT" // node's part of a snapshot, sent to the collector
 
 	// Topology maintenance (added later).
 	TypeHeartbeat  MsgType = "HEARTBEAT"
@@ -21,14 +22,31 @@ const (
 	TypeLeave      MsgType = "LEAVE"
 )
 
+// CollectorID is the ID of the process that gathers snapshot results.
+const CollectorID = "collector"
+
 // Msg is the body of every message sent through RabbitMQ.
 // It is encoded as JSON. Fields that a message type does not use
 // are left empty and omitted from the JSON.
 type Msg struct {
-	From       string   `json:"from"`                 // sender ID (IP:port)
-	Type       MsgType  `json:"type"`                 // message type
-	Clock      int      `json:"clock"`                // Lamport timestamp
-	SnapshotID int      `json:"snapshotId,omitempty"` // MARK, and to discard stale messages
-	Boards     [][]int  `json:"boards,omitempty"`     // TASK: boards handed over
-	Neighbors  []string `json:"neighbors,omitempty"`  // HEARTBEAT, CONNECT_ACK, LEAVE
+	From       string          `json:"from"`                 // sender ID (IP:port)
+	Type       MsgType         `json:"type"`                 // message type
+	Clock      int             `json:"clock"`                // Lamport timestamp
+	SnapshotID int             `json:"snapshotId,omitempty"` // MARK, and to discard stale messages
+	Boards     [][]int         `json:"boards,omitempty"`     // TASK: boards handed over
+	Neighbors  []string        `json:"neighbors,omitempty"`  // HEARTBEAT, CONNECT_ACK, LEAVE
+	N          int             `json:"n,omitempty"`          // TASK: board size
+	Snapshot   *SnapshotResult `json:"snapshot,omitempty"`   // SNAPSHOT_RESULT
+}
+
+// SnapshotResult is one node's part of a global snapshot: its saved
+// state and the messages recorded on its incoming channels.
+type SnapshotResult struct {
+	Node      string           `json:"node"`
+	N         int              `json:"n"`
+	Pending   [][]int          `json:"pending"`
+	Solutions int              `json:"solutions"`
+	Created   int              `json:"created"`
+	Processed int              `json:"processed"`
+	Channels  map[string][]Msg `json:"channels"`
 }

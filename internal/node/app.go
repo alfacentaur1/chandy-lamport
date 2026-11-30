@@ -1,0 +1,107 @@
+package node
+
+import (
+	"slices"
+
+	"chandy-lamport-global-snapshot/internal/queens"
+	"chandy-lamport-global-snapshot/internal/transport"
+)
+
+// AppState is the node's part of the n-queens computation.
+// Pending is a stack: work is taken from the end, given away from the start.
+// Σ Created + 1 = Σ Processed + Σ |Pending| + on the way
+type AppState struct {
+	N         int     // chess board size
+	Pending   [][]int // queue of chessboards to process
+	Solutions int     // how many solutions has node found
+	Created   int     // how many chessboards has node created
+	Processed int     // chessboards processed
+}
+
+// startCompute starts a new computation with a single empty board.
+// It refuses to start while this node still has work.
+func (n *Node) startCompute(size int) bool {
+	if len(n.app.Pending) > 0 {
+		n.log.Warn("COMPUTE_START refused, computation in progress", "lc", n.clock.Now())
+		return false
+	}
+	n.app = AppState{
+		N:       size,        // sets board size to size
+		Pending: [][]int{{}}, // empty board start
+	}
+	n.log.Info("COMPUTE_START", "lc", n.clock.Tick(), "n", size)
+	return true
+}
+
+// StartCompute runs startCompute in the event loop. Safe to call from other goroutines.
+// It returns false if the node has stopped or refused to start.
+func (n *Node) StartCompute(size int) bool {
+	started := false
+	ok := n.Do(func() { started = n.startCompute(size) })
+	return ok && started
+}
+
+// step processes one board, or asks a neighbor for work if there is none.
+func (n *Node) step() {
+	if len(n.app.Pending) > 0 {
+		n.processTask()
+		return
+	}
+	if n.waitingForWork {
+		return
+	}
+
+	to, ok := n.randomNeighbor() // if node has neighbor
+	if !ok {
+		return
+	}
+	n.waitingForWork = true
+	n.send(to, transport.Msg{Type: transport.TypeWorkRequest})
+}
+
+// processTask takes the last board and either counts it as a solution
+// or pushes its children back to Pending.
+func (n *Node) processTask() {
+	last := len(n.app.Pending) - 1
+	board := n.app.Pending[last]
+	n.app.Pending = n.app.Pending[:last]
+	n.app.Processed++
+
+	if len(board) == n.app.N {
+		n.app.Solutions++
+		n.log.Info("SOLUTION", "lc", n.clock.Tick(), "board", board, "total", n.app.Solutions)
+		return
+	}
+
+	kids := queens.Children(board, n.app.N)
+	n.app.Created += len(kids)
+	n.app.Pending = append(n.app.Pending, kids...)
+}
+
+// onWorkRequest sends half of Pending to the requester, or an empty TASK
+// if there is not enough work.
+func (n *Node) onWorkRequest(m transport.Msg) {
+	if len(n.app.Pending) < 2 { // node has less than 2 items in todos queue, send empty message
+		n.send(m.From, transport.Msg{Type: transport.TypeTask})
+		return
+	}
+
+	half := len(n.app.Pending) / 2
+	given := slices.Clone(n.app.Pending[:half])
+	n.app.Pending = n.app.Pending[half:]
+
+	n.send(m.From, transport.Msg{Type: transport.TypeTask, N: n.app.N, Boards: given})
+	n.log.Info("TASK_SENT", "lc", n.clock.Now(), "to", m.From, "count", len(given))
+}
+
+// onTask adds received boards to Pending and ends waiting for work.
+func (n *Node) onTask(m transport.Msg) {
+	n.waitingForWork = false
+	if len(m.Boards) == 0 {
+		return
+	}
+
+	n.app.N = m.N
+	n.app.Pending = append(n.app.Pending, m.Boards...)
+	n.log.Info("TASK_RECV", "lc", n.clock.Now(), "from", m.From, "count", len(m.Boards))
+}
