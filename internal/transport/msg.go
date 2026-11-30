@@ -12,14 +12,14 @@ const (
 	TypeWorkRequest MsgType = "WORK_REQUEST" // "I have no work, send me some"
 
 	// Snapshot (Chandy-Lamport).
-	TypeMark MsgType = "MARK"
+	TypeMark           MsgType = "MARK"
+	TypeSnapshotResult MsgType = "SNAPSHOT_RESULT" // node's part of a snapshot, sent to the collector
 
 	// Topology maintenance (added later).
-	TypeHeartbeat      MsgType = "HEARTBEAT"
-	TypeConnect        MsgType = "CONNECT"
-	TypeConnectAck     MsgType = "CONNECT_ACK"
-	TypeLeave          MsgType = "LEAVE"
-	TypeSnapshotResult MsgType = "SNAPSHOT_RESULT"
+	TypeHeartbeat  MsgType = "HEARTBEAT"
+	TypeConnect    MsgType = "CONNECT"
+	TypeConnectAck MsgType = "CONNECT_ACK"
+	TypeLeave      MsgType = "LEAVE"
 )
 
 // CollectorID is the ID of the process that gathers snapshot results.
