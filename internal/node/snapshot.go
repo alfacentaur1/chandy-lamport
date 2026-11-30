@@ -19,15 +19,15 @@ func (n *Node) snapshotActive() bool {
 	return n.snap.saved != nil
 }
 
-// copyState returns a deep copy of the application state.
-func (n *Node) copyState() *AppState {
-	s := n.app // copies the numbers
-
-	s.Pending = make([][]int, len(n.app.Pending)) // new outer slice
-	for i, board := range n.app.Pending {
-		s.Pending[i] = slices.Clone(board) // new copy of each board
+// copyState returns a deep copy of s, so later changes to the node's
+// state do not change the saved one.
+func copyState(s AppState) AppState {
+	c := s
+	c.Pending = make([][]int, len(s.Pending))
+	for i, board := range s.Pending {
+		c.Pending[i] = slices.Clone(board)
 	}
-	return &s
+	return c
 }
 
 // beginSnapshot saves the local state, starts recording incoming
@@ -41,7 +41,24 @@ func (n *Node) beginSnapshot(id int, from string) {
 		recording: make(map[string]bool),
 		chRec:     make(map[string][]transport.Msg),
 	}
+	for _, nb := range n.neighborList() {
+		n.snap.recording[nb] = nb != from // channel from the MARK sender is empty
+	}
 
+	n.log.Info("STATE_SAVED", "lc", n.clock.Tick(), "snapshot", id,
+		"pending", len(saved.Pending), "solutions", saved.Solutions,
+		"created", saved.Created, "processed", saved.Processed)
+
+	n.sendMarks()
+
+}
+
+// sendMarks sends a MARK for the running snapshot to every neighbor.
+func (n *Node) sendMarks() {
+	for _, nb := range n.neighborList() {
+		n.send(nb, transport.Msg{Type: transport.TypeMark, SnapshotID: n.snap.id})
+		n.log.Info("MARK_SENT", "lc", n.clock.Now(), "snapshot", n.snap.id, "to", nb)
+	}
 }
 
 // startSnapshot starts snapshot id with this node as the initiator.
@@ -71,15 +88,4 @@ func (n *Node) recordIfNeeded(m transport.Msg) {
 // on every incoming channel, and resets the snapshot state.
 func (n *Node) checkDone() {
 	// TODO
-}
-
-// copyState returns a deep copy of s, so later changes to the node's
-// state do not change the saved one.
-func copyState(s AppState) AppState {
-	c := s
-	c.Pending = make([][]int, len(s.Pending))
-	for i, board := range s.Pending {
-		c.Pending[i] = slices.Clone(board)
-	}
-	return c
 }
