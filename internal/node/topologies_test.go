@@ -1,0 +1,209 @@
+package node
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	"chandy-lamport-global-snapshot/internal/collector"
+	"chandy-lamport-global-snapshot/internal/topology"
+	"chandy-lamport-global-snapshot/internal/transport"
+)
+
+// countingTransport wraps a Transport and counts the messages sent
+// through it, so tests can check the snapshot without changing the node.
+type countingTransport struct {
+	transport.Transport
+
+	mu           sync.Mutex
+	marks        map[int]int            // snapshot ID -> MARKs sent
+	results      map[int]map[string]int // snapshot ID -> node -> results sent
+	workRequests int
+}
+
+func newCountingTransport(tr transport.Transport) *countingTransport {
+	return &countingTransport{
+		Transport: tr,
+		marks:     make(map[int]int),
+		results:   make(map[int]map[string]int),
+	}
+}
+
+// Send counts m and passes it on.
+func (c *countingTransport) Send(to string, m transport.Msg) error {
+	c.mu.Lock()
+	switch m.Type {
+	case transport.TypeMark:
+		c.marks[m.SnapshotID]++
+	case transport.TypeSnapshotResult:
+		if c.results[m.SnapshotID] == nil {
+			c.results[m.SnapshotID] = make(map[string]int)
+		}
+		c.results[m.SnapshotID][m.From]++
+	case transport.TypeWorkRequest:
+		c.workRequests++
+	}
+	c.mu.Unlock()
+	return c.Transport.Send(to, m)
+}
+
+func (c *countingTransport) marksOf(id int) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.marks[id]
+}
+
+// nodeIDs returns n IDs: n0, n1, ...
+func nodeIDs(n int) []string {
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("n%d", i)
+	}
+	return ids
+}
+
+// TestTopologies runs the whole system (n-queens for N=8 plus repeated
+// snapshots) on different graphs and checks every snapshot.
+func TestTopologies(t *testing.T) {
+	cases := []struct {
+		name    string
+		g       topology.Graph
+		starter string // node that starts the computation and the snapshots
+	}{
+		{"single", topology.Single("n0"), "n0"},
+		{"pair", topology.Pair("n0", "n1"), "n0"},
+		{"line5", topology.Line(nodeIDs(5)), "n0"},
+		{"ring5", topology.Ring(nodeIDs(5)), "n0"},
+		{"mesh5", topology.FullMesh(nodeIDs(5)), "n0"},
+		{"tree7-root", topology.Tree(nodeIDs(7), 2), "n0"},
+		{"tree7-leaf", topology.Tree(nodeIDs(7), 2), "n6"},
+	}
+	seeds := []uint64{1, 2}
+
+	for _, tc := range cases {
+		for _, seed := range seeds {
+			t.Run(fmt.Sprintf("%s/seed%d", tc.name, seed), func(t *testing.T) {
+				t.Parallel()
+				runTopology(t, tc.g, tc.starter, seed)
+			})
+		}
+	}
+}
+
+// runTopology starts one node per vertex of g, computes N=8 from starter
+// and takes snapshots from starter until one shows the computation has
+// terminated.
+func runTopology(t *testing.T, g topology.Graph, starter string, seed uint64) {
+	if err := topology.Validate(g); err != nil {
+		t.Fatalf("bad test graph: %v", err)
+	}
+
+	mem := transport.NewMemorySeeded(2*time.Millisecond, seed)
+	tr := newCountingTransport(mem)
+	inbox, err := mem.Consume(transport.CollectorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	nodes := make(map[string]*Node)
+	for _, id := range topology.IDs(g) {
+		n := New(id, g[id], tr, slog.New(slog.DiscardHandler))
+		n.stepInterval = time.Millisecond
+		nodes[id] = n
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := n.Run(ctx); err != nil {
+				t.Errorf("Run %s: %v", id, err)
+			}
+		}()
+	}
+	stopAll := func() {
+		cancel()
+		wg.Wait()
+	}
+	defer mem.Close()
+	defer stopAll()
+
+	first := nodes[starter]
+	single := len(g) == 1
+
+	if err := first.StartCompute(8); err != nil {
+		t.Fatalf("StartCompute: %v", err)
+	}
+
+	wantMarks := 2 * topology.Edges(g)
+	deadline := time.Now().Add(60 * time.Second)
+	id, mid := 0, 0
+	for {
+		id++
+		if err := first.StartSnapshot(id); err != nil {
+			t.Fatalf("StartSnapshot(%d): %v", id, err)
+		}
+		if single {
+			// Without neighbors the snapshot must finish inside StartSnapshot.
+			st, err := first.Status()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.SnapshotActive {
+				t.Fatalf("snapshot %d still running on a single node", id)
+			}
+		}
+
+		results, err := collector.Collect(inbox, id, len(g), 10*time.Second)
+		if err != nil {
+			t.Fatalf("snapshot %d: %v", id, err)
+		}
+		rep := collector.Evaluate(id, results)
+
+		if rep.Total != 92 {
+			t.Errorf("snapshot %d: Total = %d, want 92 (report %+v)", id, rep.Total, rep)
+		}
+		// All results are in, so every node has already sent its MARKs.
+		if got := tr.marksOf(id); got != wantMarks {
+			t.Errorf("snapshot %d: %d MARKs sent, want 2 × %d edges = %d", id, got, wantMarks/2, wantMarks)
+		}
+
+		if rep.Terminated {
+			if rep.Solutions != 92 {
+				t.Errorf("terminated snapshot %d: Solutions = %d, want 92", id, rep.Solutions)
+			}
+			break
+		}
+		mid++
+
+		if time.Now().After(deadline) {
+			t.Fatalf("computation did not terminate, last snapshot %d: %+v", id, rep)
+		}
+		// Let the computation go on a bit before the next snapshot.
+		// This only spaces the snapshots out; nothing waits on it.
+		time.Sleep(20 * time.Millisecond)
+	}
+	if mid == 0 {
+		t.Error("no snapshot was taken while the computation was running")
+	}
+
+	// Stop the nodes so nothing more is sent, then check the counts.
+	stopAll()
+
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	for sid := 1; sid <= id; sid++ {
+		for _, nid := range topology.IDs(g) {
+			if c := tr.results[sid][nid]; c != 1 {
+				t.Errorf("snapshot %d: node %s sent %d results, want 1", sid, nid, c)
+			}
+		}
+	}
+	if single && tr.workRequests != 0 {
+		t.Errorf("single node sent %d WORK_REQUESTs, want 0", tr.workRequests)
+	}
+	t.Logf("%s: %d snapshots (%d during the computation), %d MARKs each",
+		t.Name(), id, mid, wantMarks)
+}
