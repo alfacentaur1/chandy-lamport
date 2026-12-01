@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"chandy-lamport-global-snapshot/internal/node"
 )
@@ -69,4 +70,18 @@ func intParam(r *http.Request, name string) (int, error) {
 		return 0, errBadRequest{"query parameter " + name + " must be a positive integer"}
 	}
 	return v, nil
+}
+
+// durationParam returns the query parameter name as a non-negative
+// duration such as "200ms". If the parameter is missing, it returns def.
+func durationParam(r *http.Request, name string, def time.Duration) (time.Duration, error) {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		return 0, errBadRequest{"query parameter " + name + " must be a non-negative duration, e.g. 200ms"}
+	}
+	return d, nil
 }

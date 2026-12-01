@@ -5,20 +5,30 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"chandy-lamport-global-snapshot/internal/node"
 )
 
+// Delayer reads and changes the message delays of the node's transport.
+// transport.DelayTransport implements it; both methods are safe to call
+// from any goroutine.
+type Delayer interface {
+	Delays() (send, recv, jitter time.Duration)
+	SetDelays(send, recv, jitter time.Duration)
+}
+
 // Server serves the REST API of one node.
 type Server struct {
-	node *node.Node   // node on which are operations called
-	stop func()       // stops the node, used by POST /kill
-	log  *slog.Logger // request log and internal errors
+	node   *node.Node   // node on which are operations called
+	stop   func()       // stops the node, used by POST /kill
+	log    *slog.Logger // request log and internal errors
+	delays Delayer      // message delays, used by /setDelay and /status
 }
 
 // New returns a Server for n. stop is called by POST /kill.
-func New(n *node.Node, stop func(), log *slog.Logger) *Server {
-	return &Server{node: n, stop: stop, log: log}
+func New(n *node.Node, stop func(), log *slog.Logger, delays Delayer) *Server {
+	return &Server{node: n, stop: stop, log: log, delays: delays}
 }
 
 // Handler returns the HTTP handler with all routes, wrapped in the
@@ -37,7 +47,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /snapshot/last", s.lastSnapshot) // TODO
 
 	// Testing concurrent situations.
-	mux.HandleFunc("POST /delay", s.delay) // TODO
+	mux.HandleFunc("POST /setDelay", s.setDelay)
 
 	// Topology.
 	mux.HandleFunc("POST /join", s.join)   // TODO
@@ -50,6 +60,25 @@ func (s *Server) Handler() http.Handler {
 	return s.middleware(mux)
 }
 
+// delaysJSON is the JSON form of the delays, e.g. {"send": "200ms", ...}.
+type delaysJSON struct {
+	Send   string `json:"send"`
+	Recv   string `json:"recv"`
+	Jitter string `json:"jitter"`
+}
+
+// currentDelays returns the delays in their JSON form.
+func (s *Server) currentDelays() delaysJSON {
+	send, recv, jitter := s.delays.Delays()
+	return delaysJSON{Send: send.String(), Recv: recv.String(), Jitter: jitter.String()}
+}
+
+// statusResponse is the node status plus the transport delays.
+type statusResponse struct {
+	node.Status
+	Delays delaysJSON `json:"delays"`
+}
+
 // status returns the current state of the node.
 //
 //	GET /status
@@ -59,7 +88,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, st)
+	writeJSON(w, http.StatusOK, statusResponse{Status: st, Delays: s.currentDelays()})
 }
 
 // compute starts the n-queens computation on this node.
@@ -107,15 +136,35 @@ func (s *Server) lastSnapshot(w http.ResponseWriter, r *http.Request) {
 	s.writeErr(w, errNotImplemented)
 }
 
-// delay sets an artificial delay for sending and receiving messages,
-// to create concurrent situations (messages in channels during a snapshot).
+// setDelay changes the delays of sending and receiving messages, to
+// create concurrent situations (messages in channels during a snapshot).
+// A missing parameter keeps its current value.
 //
-//	POST /delay?send=200ms&recv=100ms
-//
-// TODO: parse with time.ParseDuration, store in the node through Do,
-// sleep before send / before handle.
-func (s *Server) delay(w http.ResponseWriter, r *http.Request) {
-	s.writeErr(w, errNotImplemented)
+//	POST /setDelay?send=200ms&recv=100ms&jitter=50ms
+func (s *Server) setDelay(w http.ResponseWriter, r *http.Request) {
+	oldSend, oldRecv, oldJitter := s.delays.Delays()
+
+	send, err := durationParam(r, "send", oldSend)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	recv, err := durationParam(r, "recv", oldRecv)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	jitter, err := durationParam(r, "jitter", oldJitter)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+
+	s.delays.SetDelays(send, recv, jitter)
+	s.log.Info("DELAY_SET",
+		"oldSend", oldSend, "oldRecv", oldRecv, "oldJitter", oldJitter,
+		"send", send, "recv", recv, "jitter", jitter)
+	writeJSON(w, http.StatusOK, s.currentDelays())
 }
 
 // join connects this node to the system through an existing node.

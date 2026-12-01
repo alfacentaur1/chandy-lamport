@@ -1,0 +1,118 @@
+package transport
+
+import (
+	"log/slog"
+	"testing"
+	"time"
+)
+
+// newDelayed returns a DelayTransport over an in-memory network and
+// the inbox of node "B" read through it.
+func newDelayed(t *testing.T, send, recv, jitter time.Duration) (*DelayTransport, <-chan Msg) {
+	t.Helper()
+	d := NewDelay(NewMemory(0), slog.New(slog.DiscardHandler))
+	d.SetDelays(send, recv, jitter)
+	t.Cleanup(func() { d.Close() })
+
+	in, err := d.Consume("B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d, in
+}
+
+// expectInOrder reads count messages and checks their Clock is 0, 1, ...
+func expectInOrder(t *testing.T, in <-chan Msg, count int) {
+	t.Helper()
+	for want := range count {
+		select {
+		case m := <-in:
+			if m.Clock != want {
+				t.Fatalf("got message %d, want %d", m.Clock, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("timeout waiting for message %d", want)
+		}
+	}
+}
+
+func TestDelayFIFO(t *testing.T) {
+	d, in := newDelayed(t, time.Millisecond, time.Millisecond, 2*time.Millisecond)
+
+	const count = 100
+	for i := range count {
+		if err := d.Send("B", Msg{From: "A", Clock: i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expectInOrder(t, in, count)
+}
+
+func TestDelaySendDoesNotBlock(t *testing.T) {
+	d, _ := newDelayed(t, time.Second, 0, 0)
+
+	start := time.Now()
+	for i := range 10 {
+		d.Send("B", Msg{From: "A", Clock: i})
+	}
+	if took := time.Since(start); took > 100*time.Millisecond {
+		t.Errorf("10 sends took %v, Send must not wait for the delay", took)
+	}
+}
+
+func TestDelayIsApplied(t *testing.T) {
+	d, in := newDelayed(t, 50*time.Millisecond, 50*time.Millisecond, 0)
+
+	start := time.Now()
+	d.Send("B", Msg{From: "A"})
+	expectInOrder(t, in, 1)
+	if took := time.Since(start); took < 100*time.Millisecond {
+		t.Errorf("message arrived after %v, want at least 100ms (send + recv)", took)
+	}
+}
+
+func TestDelayChangeAtRuntime(t *testing.T) {
+	d, in := newDelayed(t, time.Hour, 0, 0)
+
+	// With send = 1h the message would never arrive; a message sent
+	// after the change must use the new delay.
+	d.SetDelays(0, 0, 0)
+	start := time.Now()
+	d.Send("B", Msg{From: "A"})
+	expectInOrder(t, in, 1)
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("message took %v after the delay was set to 0", took)
+	}
+
+	send, recv, jitter := d.Delays()
+	if send != 0 || recv != 0 || jitter != 0 {
+		t.Errorf("Delays() = %v %v %v, want all 0", send, recv, jitter)
+	}
+}
+
+func TestDelayCloseDoesNotHang(t *testing.T) {
+	d := NewDelay(NewMemory(0), slog.New(slog.DiscardHandler))
+	d.SetDelays(time.Hour, time.Hour, 0)
+	in, _ := d.Consume("B")
+	for i := range 5 {
+		d.Send("B", Msg{From: "A", Clock: i})
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		d.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close hangs")
+	}
+
+	if _, ok := <-in; ok {
+		t.Error("consume channel should be closed after Close")
+	}
+	if err := d.Send("B", Msg{}); err != ErrClosed {
+		t.Errorf("Send after Close: got %v, want ErrClosed", err)
+	}
+}
