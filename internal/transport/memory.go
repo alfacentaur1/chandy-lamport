@@ -20,6 +20,8 @@ var ErrClosed = errors.New("transport closed")
 // Send never blocks, so two nodes sending to each other cannot deadlock.
 type Memory struct {
 	maxDelay time.Duration // each message waits a random time in [0, maxDelay)
+	rngMu    sync.Mutex
+	rng      *rand.Rand // source of the delays
 
 	mu      sync.Mutex
 	inboxes map[string]chan Msg // receiver ID -> its channel
@@ -40,8 +42,15 @@ type link struct {
 // NewMemory returns an empty in-memory network. With maxDelay > 0
 // every message is delayed by a random time up to maxDelay.
 func NewMemory(maxDelay time.Duration) *Memory {
+	return NewMemorySeeded(maxDelay, rand.Uint64())
+}
+
+// NewMemorySeeded is NewMemory with a fixed seed for the delays, so a
+// failing test can be run again with the same delays.
+func NewMemorySeeded(maxDelay time.Duration, seed uint64) *Memory {
 	return &Memory{
 		maxDelay: maxDelay,
+		rng:      rand.New(rand.NewPCG(seed, seed)),
 		inboxes:  make(map[string]chan Msg),
 		links:    make(map[[2]string]*link),
 		done:     make(chan struct{}),
@@ -159,7 +168,7 @@ func (t *Memory) deliver(l *link, inbox chan Msg) {
 
 			if t.maxDelay > 0 {
 				select {
-				case <-time.After(rand.N(t.maxDelay)):
+				case <-time.After(t.delay()):
 				case <-t.done:
 					return
 				}
@@ -172,4 +181,11 @@ func (t *Memory) deliver(l *link, inbox chan Msg) {
 			}
 		}
 	}
+}
+
+// delay returns a random delay in [0, maxDelay).
+func (t *Memory) delay() time.Duration {
+	t.rngMu.Lock()
+	defer t.rngMu.Unlock()
+	return time.Duration(t.rng.Int64N(int64(t.maxDelay)))
 }

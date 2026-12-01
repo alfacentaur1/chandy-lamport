@@ -4,6 +4,9 @@
 //
 //	AMQP_URL=amqp://user:pass@localhost:5672/ node -id 10.0.0.5:8081 -neighbors 10.0.0.6:8081 [-v]
 //
+// Instead of -neighbors, -topology topologies/ring5.json takes the
+// neighbors of -id from a topology file.
+//
 // The REST API listens on the port from the ID; -listen overrides it,
 // e.g. for local tests with IDs like "A": node -id A -listen :8081 ...
 package main
@@ -25,6 +28,7 @@ import (
 	"chandy-lamport-global-snapshot/internal/api"
 	"chandy-lamport-global-snapshot/internal/logging"
 	"chandy-lamport-global-snapshot/internal/node"
+	"chandy-lamport-global-snapshot/internal/topology"
 	"chandy-lamport-global-snapshot/internal/transport"
 )
 
@@ -40,6 +44,7 @@ func main() {
 func run() error {
 	id := flag.String("id", "", "node ID (required)")
 	neighborsFlag := flag.String("neighbors", "", "comma-separated neighbor IDs, e.g. B,C")
+	topoFile := flag.String("topology", "", "topology JSON file; neighbors of -id are taken from it")
 	verbose := flag.Bool("v", false, "verbose: also log every sent and received message")
 	listen := flag.String("listen", "", "REST API address, e.g. :8081 (default: port from -id)")
 	compute := flag.Int("compute", 0, "start computing n-queens for this board size (temporary, until the REST API exists)")
@@ -48,7 +53,10 @@ func run() error {
 	if *id == "" {
 		return errors.New("-id is required")
 	}
-	neighbors := splitList(*neighborsFlag)
+	neighbors, err := neighborsOf(*id, *neighborsFlag, *topoFile)
+	if err != nil {
+		return err
+	}
 
 	addr := *listen
 	if addr == "" {
@@ -119,6 +127,26 @@ func run() error {
 		return fmt.Errorf("run node: %w", err)
 	}
 	return nil
+}
+
+// neighborsOf returns the neighbors of id, either from the -neighbors
+// list or from the -topology file. Only one of them may be given.
+func neighborsOf(id, list, topoFile string) ([]string, error) {
+	if topoFile == "" {
+		return splitList(list), nil
+	}
+	if list != "" {
+		return nil, errors.New("use either -neighbors or -topology, not both")
+	}
+	g, err := topology.Load(topoFile)
+	if err != nil {
+		return nil, err
+	}
+	nbs, ok := g[id]
+	if !ok {
+		return nil, fmt.Errorf("node %q is not in %s", id, topoFile)
+	}
+	return nbs, nil
 }
 
 // splitList splits a comma-separated list and drops empty items.
