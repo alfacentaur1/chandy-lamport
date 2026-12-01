@@ -47,11 +47,17 @@ func run() error {
 	topoFile := flag.String("topology", "", "topology JSON file; neighbors of -id are taken from it")
 	verbose := flag.Bool("v", false, "verbose: also log every sent and received message")
 	listen := flag.String("listen", "", "REST API address, e.g. :8081 (default: port from -id)")
+	sendDelay := flag.Duration("send-delay", 0, "delay before each message is sent, e.g. 200ms")
+	recvDelay := flag.Duration("recv-delay", 0, "delay before each received message is handled")
+	jitter := flag.Duration("jitter", 0, "random extra delay up to this value, added to both")
 	compute := flag.Int("compute", 0, "start computing n-queens for this board size (temporary, until the REST API exists)")
 	flag.Parse()
 
 	if *id == "" {
 		return errors.New("-id is required")
+	}
+	if *sendDelay < 0 || *recvDelay < 0 || *jitter < 0 {
+		return errors.New("-send-delay, -recv-delay and -jitter must not be negative")
 	}
 	neighbors, err := neighborsOf(*id, *neighborsFlag, *topoFile)
 	if err != nil {
@@ -84,10 +90,14 @@ func run() error {
 	}
 	log.Info("connecting to RabbitMQ", "url", u.Redacted())
 
-	tr, err := transport.NewRabbit(amqpURL)
+	rabbit, err := transport.NewRabbit(amqpURL)
 	if err != nil {
 		return fmt.Errorf("connect to RabbitMQ: %w", err)
 	}
+	// The delay layer sits between the node and RabbitMQ; its Close
+	// also closes the RabbitMQ connection.
+	tr := transport.NewDelay(rabbit, log)
+	tr.SetDelays(*sendDelay, *recvDelay, *jitter)
 	defer tr.Close()
 
 	// ctx is cancelled on Ctrl+C (SIGINT) or SIGTERM (docker stop).
@@ -97,7 +107,7 @@ func run() error {
 	n := node.New(*id, neighbors, tr, log)
 
 	// REST API. POST /kill calls stop, which cancels ctx and ends Run.
-	srv := &http.Server{Addr: addr, Handler: api.New(n, stop, log).Handler()}
+	srv := &http.Server{Addr: addr, Handler: api.New(n, stop, log, tr).Handler()}
 	go func() {
 		log.Info("API listening", "addr", addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

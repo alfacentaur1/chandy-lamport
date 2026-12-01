@@ -25,7 +25,7 @@ type testEnv struct {
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 
-	tr := transport.NewMemory(0)
+	tr := transport.NewDelay(transport.NewMemory(0), slog.New(slog.DiscardHandler))
 	n := node.New("A", []string{"B"}, tr, slog.New(slog.DiscardHandler))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -40,7 +40,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 
 	killed := make(chan struct{})
-	s := New(n, func() { close(killed) }, slog.New(slog.DiscardHandler))
+	s := New(n, func() { close(killed) }, slog.New(slog.DiscardHandler), tr)
 	srv := httptest.NewServer(s.Handler())
 
 	t.Cleanup(func() {
@@ -149,7 +149,8 @@ func TestSnapshotOld(t *testing.T) {
 	defer cancel()
 	go n.Run(ctx)
 
-	srv := httptest.NewServer(New(n, func() {}, slog.New(slog.DiscardHandler)).Handler())
+	delays := transport.NewDelay(tr, slog.New(slog.DiscardHandler))
+	srv := httptest.NewServer(New(n, func() {}, slog.New(slog.DiscardHandler), delays).Handler())
 	defer srv.Close()
 
 	run(t, srv, []request{
@@ -162,7 +163,6 @@ func TestNotImplemented(t *testing.T) {
 	env := newTestEnv(t)
 	run(t, env.srv, []request{
 		{"GET", "/snapshot/last", 501, "NOT_IMPLEMENTED"},
-		{"POST", "/delay", 501, "NOT_IMPLEMENTED"},
 		{"POST", "/join", 501, "NOT_IMPLEMENTED"},
 		{"POST", "/leave", 501, "NOT_IMPLEMENTED"},
 	})
@@ -214,4 +214,73 @@ func TestPanicRecovered(t *testing.T) {
 		{"GET", "/panic", 500, "INTERNAL"},
 		{"GET", "/status", 200, ""},
 	})
+}
+
+func TestSetDelay(t *testing.T) {
+	env := newTestEnv(t)
+
+	resp, err := env.srv.Client().Post(env.srv.URL+"/setDelay?send=200ms&recv=100ms&jitter=50ms", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status code = %d, want 200", resp.StatusCode)
+	}
+	var got delaysJSON
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if want := (delaysJSON{Send: "200ms", Recv: "100ms", Jitter: "50ms"}); got != want {
+		t.Errorf("response = %+v, want %+v", got, want)
+	}
+
+	// A missing parameter keeps its value.
+	resp2, err := env.srv.Client().Post(env.srv.URL+"/setDelay?send=1s", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	json.NewDecoder(resp2.Body).Decode(&got)
+	if want := (delaysJSON{Send: "1s", Recv: "100ms", Jitter: "50ms"}); got != want {
+		t.Errorf("after partial update = %+v, want %+v", got, want)
+	}
+}
+
+func TestSetDelayBadInput(t *testing.T) {
+	env := newTestEnv(t)
+	run(t, env.srv, []request{
+		{"POST", "/setDelay?send=abc", 400, "BAD_REQUEST"},
+		{"POST", "/setDelay?recv=-5ms", 400, "BAD_REQUEST"},
+		{"POST", "/setDelay?jitter=10", 400, "BAD_REQUEST"}, // no unit
+		{"POST", "/delay", 404, "NOT_FOUND"},                // old endpoint is gone
+	})
+
+	// A rejected request must not change anything.
+	send, recv, jitter := env.api.delays.Delays()
+	if send != 0 || recv != 0 || jitter != 0 {
+		t.Errorf("delays changed to %v %v %v by a bad request", send, recv, jitter)
+	}
+}
+
+func TestStatusHasDelays(t *testing.T) {
+	env := newTestEnv(t)
+	env.api.delays.SetDelays(300*time.Millisecond, 0, 20*time.Millisecond)
+
+	resp, err := env.srv.Client().Get(env.srv.URL + "/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	var st statusResponse
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if st.ID != "A" {
+		t.Errorf("ID = %q, want A", st.ID)
+	}
+	if want := (delaysJSON{Send: "300ms", Recv: "0s", Jitter: "20ms"}); st.Delays != want {
+		t.Errorf("delays = %+v, want %+v", st.Delays, want)
+	}
 }
