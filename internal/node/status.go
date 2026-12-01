@@ -12,6 +12,9 @@ type Status struct {
 	SnapshotActive bool     `json:"snapshotActive"`
 	SnapshotID     int      `json:"snapshotId"`     // running snapshot, 0 if none
 	LastSnapshotID int      `json:"lastSnapshotId"` // last finished snapshot
+	Leader         string   `json:"leader"`
+	IsLeader       bool     `json:"isLeader"`
+	Members        []string `json:"members"` // live nodes as this node knows them
 }
 
 // Status returns the node's current state. It reads the state inside
@@ -31,6 +34,9 @@ func (n *Node) Status() (Status, error) {
 			SnapshotActive: n.snapshotActive(),
 			SnapshotID:     n.snap.id,
 			LastSnapshotID: n.lastSnapID,
+			Leader:         n.mem.leader,
+			IsLeader:       n.isLeader(),
+			Members:        n.memberList(),
 		}
 	})
 	if !ok {

@@ -22,6 +22,7 @@ type countingTransport struct {
 	marks        map[int]int            // snapshot ID -> MARKs sent
 	results      map[int]map[string]int // snapshot ID -> node -> results sent
 	workRequests int
+	sent         int // all messages
 }
 
 func newCountingTransport(tr transport.Transport) *countingTransport {
@@ -35,6 +36,7 @@ func newCountingTransport(tr transport.Transport) *countingTransport {
 // Send counts m and passes it on.
 func (c *countingTransport) Send(to string, m transport.Msg) error {
 	c.mu.Lock()
+	c.sent++
 	switch m.Type {
 	case transport.TypeMark:
 		c.marks[m.SnapshotID]++

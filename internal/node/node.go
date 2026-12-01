@@ -37,6 +37,7 @@ type Node struct {
 	stepInterval   time.Duration // how often step runs; tests make it shorter
 	snap           snapshot      // running snapshot, zero value = none
 	lastSnapID     int           // ID of the last finished snapshot
+	mem            membership    // live nodes and the leader
 }
 
 // New creates a node with the given ID and neighbors. It does not
@@ -47,7 +48,7 @@ func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger
 		neighMap[nb] = true
 	}
 
-	return &Node{
+	n := &Node{
 		ID:        id,
 		Neighbors: neighMap,
 		tr:        tr,
@@ -56,7 +57,13 @@ func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger
 		stopped:   make(chan struct{}),
 
 		stepInterval: defaultStepInterval,
+		mem: membership{
+			heartbeatInterval: defaultHeartbeatInterval,
+			failureTimeout:    defaultFailureTimeout,
+		},
 	}
+	n.SetMembers(neighbors) // without a topology file: itself and its neighbors
+	return n
 }
 
 // Run is the event loop. It receives messages, does periodic work
@@ -72,8 +79,11 @@ func (n *Node) Run(ctx context.Context) error {
 
 	ticker := time.NewTicker(n.stepInterval)
 	defer ticker.Stop()
+	heartbeat := time.NewTicker(n.mem.heartbeatInterval)
+	defer heartbeat.Stop()
 
 	n.log.Info("START", "lc", n.clock.Tick(), "neighbors", n.neighborList())
+	n.startMembership()
 
 	for { // same as while true
 		select { // wait for event
@@ -86,6 +96,9 @@ func (n *Node) Run(ctx context.Context) error {
 
 		case <-ticker.C: // 500ms passed
 			n.step()
+
+		case <-heartbeat.C:
+			n.heartbeatTick()
 
 		case f := <-n.cmds: // do func
 			f()
@@ -148,6 +161,12 @@ func (n *Node) handle(m transport.Msg) {
 		n.onTask(m)
 	case transport.TypeMark:
 		n.onMark(m)
+	case transport.TypeHeartbeat:
+		n.onHeartbeat(m)
+	case transport.TypeHeartbeatAck:
+		n.onHeartbeatAck(m)
+	case transport.TypeNodeDown:
+		n.onNodeDown(m)
 	default:
 		n.log.Warn("unknown message type", "lc", lc, "from", m.From, "type", m.Type)
 	}

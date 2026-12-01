@@ -50,6 +50,8 @@ func run() error {
 	sendDelay := flag.Duration("send-delay", 0, "delay before each message is sent, e.g. 200ms")
 	recvDelay := flag.Duration("recv-delay", 0, "delay before each received message is handled")
 	jitter := flag.Duration("jitter", 0, "random extra delay up to this value, added to both")
+	heartbeat := flag.Duration("heartbeat", time.Second, "how often a node sends a heartbeat to the leader")
+	failureTimeout := flag.Duration("failure-timeout", 0, "a node silent for this long is dead (default 3 × -heartbeat)")
 	compute := flag.Int("compute", 0, "start computing n-queens for this board size (temporary, until the REST API exists)")
 	flag.Parse()
 
@@ -59,9 +61,18 @@ func run() error {
 	if *sendDelay < 0 || *recvDelay < 0 || *jitter < 0 {
 		return errors.New("-send-delay, -recv-delay and -jitter must not be negative")
 	}
-	neighbors, err := neighborsOf(*id, *neighborsFlag, *topoFile)
+	neighbors, members, err := neighborsOf(*id, *neighborsFlag, *topoFile)
 	if err != nil {
 		return err
+	}
+	if *heartbeat <= 0 {
+		return errors.New("-heartbeat must be positive")
+	}
+	if *failureTimeout == 0 {
+		*failureTimeout = 3 * *heartbeat
+	}
+	if *failureTimeout <= *heartbeat {
+		return errors.New("-failure-timeout must be longer than -heartbeat")
 	}
 
 	addr := *listen
@@ -105,6 +116,8 @@ func run() error {
 	defer stop()
 
 	n := node.New(*id, neighbors, tr, log)
+	n.SetMembers(members)
+	n.SetHeartbeat(*heartbeat, *failureTimeout)
 
 	// REST API. POST /kill calls stop, which cancels ctx and ends Run.
 	srv := &http.Server{Addr: addr, Handler: api.New(n, stop, log, tr).Handler()}
@@ -139,24 +152,26 @@ func run() error {
 	return nil
 }
 
-// neighborsOf returns the neighbors of id, either from the -neighbors
-// list or from the -topology file. Only one of them may be given.
-func neighborsOf(id, list, topoFile string) ([]string, error) {
+// neighborsOf returns the neighbors of id and the initial members,
+// either from the -neighbors list (members = the neighbors) or from the
+// -topology file (members = all its nodes). Only one may be given.
+func neighborsOf(id, list, topoFile string) (neighbors, members []string, err error) {
 	if topoFile == "" {
-		return splitList(list), nil
+		nbs := splitList(list)
+		return nbs, nbs, nil
 	}
 	if list != "" {
-		return nil, errors.New("use either -neighbors or -topology, not both")
+		return nil, nil, errors.New("use either -neighbors or -topology, not both")
 	}
 	g, err := topology.Load(topoFile)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	nbs, ok := g[id]
 	if !ok {
-		return nil, fmt.Errorf("node %q is not in %s", id, topoFile)
+		return nil, nil, fmt.Errorf("node %q is not in %s", id, topoFile)
 	}
-	return nbs, nil
+	return nbs, topology.IDs(g), nil
 }
 
 // splitList splits a comma-separated list and drops empty items.

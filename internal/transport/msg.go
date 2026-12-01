@@ -15,8 +15,12 @@ const (
 	TypeMark           MsgType = "MARK"
 	TypeSnapshotResult MsgType = "SNAPSHOT_RESULT" // node's part of a snapshot, sent to the collector
 
+	// Membership: sent directly to node IDs, not along graph edges.
+	TypeHeartbeat    MsgType = "HEARTBEAT"     // node -> leader, carries the node's neighbors
+	TypeHeartbeatAck MsgType = "HEARTBEAT_ACK" // leader -> node, carries the live members
+	TypeNodeDown     MsgType = "NODE_DOWN"     // leader -> all, Node is the dead node
+
 	// Topology maintenance (added later).
-	TypeHeartbeat  MsgType = "HEARTBEAT"
 	TypeConnect    MsgType = "CONNECT"
 	TypeConnectAck MsgType = "CONNECT_ACK"
 	TypeLeave      MsgType = "LEAVE"
@@ -37,6 +41,8 @@ type Msg struct {
 	Neighbors  []string        `json:"neighbors,omitempty"`  // HEARTBEAT, CONNECT_ACK, LEAVE
 	N          int             `json:"n,omitempty"`          // TASK: board size
 	Snapshot   *SnapshotResult `json:"snapshot,omitempty"`   // SNAPSHOT_RESULT
+	Members    []string        `json:"members,omitempty"`    // HEARTBEAT_ACK: live nodes
+	Node       string          `json:"node,omitempty"`       // NODE_DOWN: the dead node
 }
 
 // SnapshotResult is one node's part of a global snapshot: its saved
