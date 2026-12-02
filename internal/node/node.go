@@ -38,6 +38,7 @@ type Node struct {
 	snap           snapshot      // running snapshot, zero value = none
 	lastSnapID     int           // ID of the last finished snapshot
 	mem            membership    // live nodes and the leader
+	elect          election      // running bully election, zero value = none
 }
 
 // New creates a node with the given ID and neighbors. It does not
@@ -61,6 +62,7 @@ func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger
 			heartbeatInterval: defaultHeartbeatInterval,
 			failureTimeout:    defaultFailureTimeout,
 		},
+		elect: election{timeout: defaultElectionTimeout},
 	}
 	n.SetMembers(neighbors) // without a topology file: itself and its neighbors
 	return n
@@ -84,6 +86,7 @@ func (n *Node) Run(ctx context.Context) error {
 
 	n.log.Info("START", "lc", n.clock.Tick(), "neighbors", n.neighborList())
 	n.startMembership()
+	n.startElection()
 
 	for { // same as while true
 		select { // wait for event
@@ -167,6 +170,12 @@ func (n *Node) handle(m transport.Msg) {
 		n.onHeartbeatAck(m)
 	case transport.TypeNodeDown:
 		n.onNodeDown(m)
+	case transport.TypeElection:
+		n.onElection(m)
+	case transport.TypeOK:
+		n.onOK(m)
+	case transport.TypeCoordinator:
+		n.onCoordinator(m)
 	default:
 		n.log.Warn("unknown message type", "lc", lc, "from", m.From, "type", m.Type)
 	}

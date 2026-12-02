@@ -160,6 +160,11 @@ func (s *Server) setDelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := node.CheckDelays(send, recv, jitter); err != nil {
+		s.writeErr(w, errBadRequest{err.Error()})
+		return
+	}
+
 	s.delays.SetDelays(send, recv, jitter)
 	s.log.Info("DELAY_SET",
 		"oldSend", oldSend, "oldRecv", oldRecv, "oldJitter", oldJitter,

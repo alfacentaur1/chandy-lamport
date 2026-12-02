@@ -1,26 +1,45 @@
 package node
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
 	"chandy-lamport-global-snapshot/internal/transport"
 )
 
-// Default heartbeat timing.
+// Timing of heartbeats and elections. All nodes must use the same values,
+// so they are constants, not flags.
 const (
 	defaultHeartbeatInterval = time.Second
 	defaultFailureTimeout    = 3 * defaultHeartbeatInterval
+	defaultElectionTimeout   = time.Second // how long to wait for OK and for COORDINATOR
 )
 
+// FailureTimeout is how long a node may stay silent before it is
+// considered dead. The API uses it to reject too large message delays.
+const FailureTimeout = defaultFailureTimeout
+
+// CheckDelays returns an error if message delays this large could make
+// a heartbeat round trip (2 × (send + recv + jitter)) take more than
+// half the failure timeout, which would cause false failure detections.
+func CheckDelays(send, recv, jitter time.Duration) error {
+	if 2*(send+recv+jitter) > FailureTimeout/2 {
+		return fmt.Errorf("delays too large: 2 × (send + recv + jitter) must be at most %v (failureTimeout / 2), otherwise they cause false failure detections",
+			FailureTimeout/2)
+	}
+	return nil
+}
+
 // membership is what the node knows about the live nodes of the system.
-// The leader is the live node with the smallest ID. Membership messages
-// go directly to node IDs, not along the edges of the graph.
+// The leader is chosen by the bully election (election.go). Heartbeats
+// detect failures. Membership messages go directly to node IDs, not
+// along the edges of the graph.
 type membership struct {
 	members     map[string]bool      // live nodes, including this one
-	leader      string               // current leader
-	lastSeen    map[string]time.Time // leader only: last HEARTBEAT per node
-	lastAck     time.Time            // non-leader: last HEARTBEAT_ACK
+	leader      string               // current leader, "" during an election
+	lastSeen    map[string]time.Time // leader only: last HEARTBEAT arrived per node
+	lastAck     time.Time            // non-leader: last HEARTBEAT_ACK from leader
 	neighborsOf map[string][]string  // leader only: neighbors reported in heartbeats (for step 2)
 
 	heartbeatInterval time.Duration
@@ -36,11 +55,23 @@ func (n *Node) SetMembers(ids []string) {
 	}
 }
 
-// SetHeartbeat sets how often heartbeats are sent and after how long
-// without one a node is considered dead. Call it before Run.
-func (n *Node) SetHeartbeat(interval, timeout time.Duration) {
+// SetHeartbeat sets the heartbeat interval, the failure timeout and the
+// election timeout. It is only for tests, which need shorter times; in
+// production it is never called and the constants above are used.
+// Call it before Run. Bad values are a bug in the test, so it panics.
+func (n *Node) SetHeartbeat(interval, failureTimeout, electionTimeout time.Duration) {
+	if interval <= 0 {
+		panic(fmt.Sprintf("SetHeartbeat: interval %v must be positive", interval))
+	}
+	if failureTimeout < 2*interval {
+		panic(fmt.Sprintf("SetHeartbeat: failureTimeout %v must be at least 2 × interval %v", failureTimeout, interval))
+	}
+	if electionTimeout <= 0 || electionTimeout >= failureTimeout {
+		panic(fmt.Sprintf("SetHeartbeat: electionTimeout %v must be positive and shorter than failureTimeout %v", electionTimeout, failureTimeout))
+	}
 	n.mem.heartbeatInterval = interval
-	n.mem.failureTimeout = timeout
+	n.mem.failureTimeout = failureTimeout
+	n.elect.timeout = electionTimeout
 }
 
 // isLeader reports whether this node is the leader.
@@ -58,48 +89,19 @@ func (n *Node) memberList() []string {
 	return list
 }
 
-// startMembership chooses the first leader. Called by Run at start.
+// startMembership prepares the membership state. There is no leader
+// until the first election ends. Called by Run at start.
 func (n *Node) startMembership() {
 	n.mem.lastAck = time.Now()
 	n.mem.lastSeen = make(map[string]time.Time)
 	n.mem.neighborsOf = make(map[string][]string)
-	n.mem.leader = n.memberList()[0]
-	if n.isLeader() {
-		n.becomeLeader()
-	}
-}
-
-// becomeLeader makes this node the leader. Every other member gets a
-// fresh lastSeen, so nobody is declared dead before it could answer.
-func (n *Node) becomeLeader() {
-	n.mem.leader = n.ID
-	now := time.Now()
-	for _, id := range n.memberList() {
-		if id != n.ID {
-			n.mem.lastSeen[id] = now
-		}
-	}
-	n.log.Info("LEADER_ELECTED", "lc", n.clock.Tick(), "leader", n.ID, "members", n.memberList())
-}
-
-// electLeader picks the member with the smallest ID as the leader.
-func (n *Node) electLeader() {
-	newLeader := n.memberList()[0]
-	if newLeader == n.ID {
-		if !n.isLeader() {
-			n.becomeLeader()
-		}
-		return
-	}
-	if newLeader != n.mem.leader {
-		n.mem.leader = newLeader
-		n.mem.lastAck = time.Now() // give the new leader a full timeout to answer
-		n.log.Info("LEADER_CHANGED", "lc", n.clock.Tick(), "leader", newLeader)
-	}
+	n.mem.leader = ""
 }
 
 // heartbeatTick runs on every heartbeat tick.
 func (n *Node) heartbeatTick() {
+	n.electionTick(time.Now())
+
 	if len(n.mem.members) == 1 {
 		return // alone: leader of itself, nobody to talk to
 	}
@@ -107,17 +109,14 @@ func (n *Node) heartbeatTick() {
 		n.checkMembers()
 		return
 	}
+	if n.mem.leader == "" {
+		return // election running, nobody to send a heartbeat to
+	}
 
 	n.send(n.mem.leader, transport.Msg{Type: transport.TypeHeartbeat, Neighbors: n.neighborList()})
 
 	if time.Since(n.mem.lastAck) > n.mem.failureTimeout {
-		old := n.mem.leader
-		delete(n.mem.members, old)
-		n.log.Info("LEADER_DOWN", "lc", n.clock.Tick(), "leader", old)
-		n.electLeader()
-		if n.isLeader() {
-			n.broadcastNodeDown(old)
-		}
+		n.onLeaderDown()
 	}
 }
 
@@ -164,12 +163,9 @@ func (n *Node) broadcastNodeDown(id string) {
 // onHeartbeat handles a HEARTBEAT, which only the leader should get.
 func (n *Node) onHeartbeat(m transport.Msg) {
 	if !n.isLeader() {
-		if n.memberList()[0] != n.ID {
-			n.log.Warn("HEARTBEAT ignored, not the leader", "lc", n.clock.Now(),
-				"from", m.From, "leader", n.mem.leader)
-			return
-		}
-		n.becomeLeader() // the sender already sees me as the leader, and I am the smallest
+		n.log.Warn("HEARTBEAT ignored, not the leader", "lc", n.clock.Now(),
+			"from", m.From, "leader", n.mem.leader)
+		return
 	}
 
 	if !n.mem.members[m.From] {
@@ -209,6 +205,7 @@ func (n *Node) onNodeDown(m transport.Msg) {
 	wasLeader := m.Node == n.mem.leader
 	n.removeMember(m.Node)
 	if wasLeader {
-		n.electLeader()
+		n.mem.leader = "" // no heartbeats to the dead leader during the election
+		n.startElection()
 	}
 }

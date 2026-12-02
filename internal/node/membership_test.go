@@ -12,14 +12,16 @@ import (
 	"chandy-lamport-global-snapshot/internal/transport"
 )
 
-// Short heartbeat timing for tests.
+// Short heartbeat and election timing for tests.
 const (
 	testHeartbeat = 10 * time.Millisecond
 	testTimeout   = 60 * time.Millisecond
+	testElection  = 40 * time.Millisecond
 )
 
 // cluster is a set of running nodes on one in-memory network.
 type cluster struct {
+	g      topology.Graph
 	tr     *countingTransport
 	nodes  map[string]*Node
 	cancel map[string]context.CancelFunc
@@ -32,25 +34,14 @@ func startCluster(t *testing.T, g topology.Graph) *cluster {
 	t.Helper()
 	mem := transport.NewMemory(time.Millisecond)
 	c := &cluster{
+		g:      g,
 		tr:     newCountingTransport(mem),
 		nodes:  make(map[string]*Node),
 		cancel: make(map[string]context.CancelFunc),
 		done:   make(map[string]chan struct{}),
 	}
-
 	for _, id := range topology.IDs(g) {
-		n := New(id, g[id], c.tr, slog.New(slog.DiscardHandler))
-		n.SetMembers(topology.IDs(g))
-		n.SetHeartbeat(testHeartbeat, testTimeout)
-		n.stepInterval = time.Millisecond
-
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		c.nodes[id], c.cancel[id], c.done[id] = n, cancel, done
-		go func() {
-			n.Run(ctx)
-			close(done)
-		}()
+		c.start(id)
 	}
 
 	t.Cleanup(func() {
@@ -60,6 +51,23 @@ func startCluster(t *testing.T, g topology.Graph) *cluster {
 		mem.Close()
 	})
 	return c
+}
+
+// start runs a new node with the given ID. Used at start and to
+// restart a stopped node, which comes back with a fresh state.
+func (c *cluster) start(id string) {
+	n := New(id, c.g[id], c.tr, slog.New(slog.DiscardHandler))
+	n.SetMembers(topology.IDs(c.g))
+	n.SetHeartbeat(testHeartbeat, testTimeout, testElection)
+	n.stepInterval = time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	c.nodes[id], c.cancel[id], c.done[id] = n, cancel, done
+	go func() {
+		n.Run(ctx)
+		close(done)
+	}()
 }
 
 // stop ends the node's event loop, like a crash: it says nothing to anyone.
@@ -82,27 +90,47 @@ func (c *cluster) alive() []string {
 	return ids
 }
 
-// agree reports whether every running node has the given leader and
-// exactly the running nodes as members.
+// agree reports whether every running node has the given leader, no
+// election in progress and exactly the running nodes as members.
 func (c *cluster) agree(leader string) bool {
 	want := c.alive()
 	for _, id := range want {
 		st, err := c.nodes[id].Status()
-		if err != nil || st.Leader != leader || !slices.Equal(st.Members, want) {
+		if err != nil || st.Leader != leader || st.Electing || st.WaitingCoordinator ||
+			!slices.Equal(st.Members, want) {
 			return false
 		}
 	}
 	return true
 }
 
-// describe returns leader and members of every running node, for errors.
+// coordinatorSenders returns the nodes that sent at least one COORDINATOR.
+func (c *cluster) coordinatorSenders() []string {
+	c.tr.mu.Lock()
+	defer c.tr.mu.Unlock()
+	var ids []string
+	for id := range c.tr.coordinators {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// describe returns the election state of every running node, for errors.
 func (c *cluster) describe() string {
-	s := ""
+	var b strings.Builder
 	for _, id := range c.alive() {
 		st, _ := c.nodes[id].Status()
-		s += id + ": leader=" + st.Leader + " members=[" + strings.Join(st.Members, ",") + "]\n"
+		b.WriteString(id + ": leader=" + st.Leader + " members=[" + strings.Join(st.Members, ",") + "]")
+		if st.Electing {
+			b.WriteString(" electing")
+		}
+		if st.WaitingCoordinator {
+			b.WriteString(" waitingCoordinator")
+		}
+		b.WriteString("\n")
 	}
-	return s
+	return b.String()
 }
 
 // waitFor polls cond until it is true or the timeout expires.
@@ -127,55 +155,90 @@ var graphs = []struct {
 	{"tree7", topology.Tree(nodeIDs(7), 2)},
 }
 
-func TestLeaderAtStart(t *testing.T) {
+// forGraphs runs test on every graph in parallel.
+func forGraphs(t *testing.T, test func(t *testing.T, c *cluster)) {
 	for _, gr := range graphs {
 		t.Run(gr.name, func(t *testing.T) {
 			t.Parallel()
-			c := startCluster(t, gr.g)
-			waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
+			test(t, startCluster(t, gr.g))
 		})
 	}
+}
+
+func TestElectionAtStart(t *testing.T) {
+	forGraphs(t, func(t *testing.T, c *cluster) {
+		waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
+
+		if got := c.coordinatorSenders(); !slices.Equal(got, []string{"n0"}) {
+			t.Errorf("COORDINATOR sent by %v, want only n0", got)
+		}
+	})
 }
 
 func TestNodeDown(t *testing.T) {
-	for _, gr := range graphs {
-		t.Run(gr.name, func(t *testing.T) {
-			t.Parallel()
-			c := startCluster(t, gr.g)
-			waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
+	forGraphs(t, func(t *testing.T, c *cluster) {
+		waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
 
-			c.stop("n3")
-			waitFor(t, "n3 removed, leader still n0", func() bool { return c.agree("n0") }, c)
-		})
-	}
+		c.stop("n3")
+		waitFor(t, "n3 removed, leader still n0", func() bool { return c.agree("n0") }, c)
+	})
 }
 
 func TestLeaderDown(t *testing.T) {
-	for _, gr := range graphs {
-		t.Run(gr.name, func(t *testing.T) {
-			t.Parallel()
-			c := startCluster(t, gr.g)
-			waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
+	forGraphs(t, func(t *testing.T, c *cluster) {
+		waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
 
-			c.stop("n0")
-			waitFor(t, "new leader n1", func() bool { return c.agree("n1") }, c)
-		})
-	}
+		c.stop("n0")
+		waitFor(t, "new leader n1", func() bool { return c.agree("n1") }, c)
+	})
 }
 
 func TestLeaderAndNextDown(t *testing.T) {
-	for _, gr := range graphs {
-		t.Run(gr.name, func(t *testing.T) {
-			t.Parallel()
-			c := startCluster(t, gr.g)
-			waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
+	forGraphs(t, func(t *testing.T, c *cluster) {
+		waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
 
-			// Both at once, like a crashed VM running two nodes.
-			c.stop("n0")
-			c.stop("n1")
-			waitFor(t, "new leader n2", func() bool { return c.agree("n2") }, c)
-		})
-	}
+		// Both at once, like a crashed VM running two nodes.
+		c.stop("n0")
+		c.stop("n1")
+		waitFor(t, "new leader n2", func() bool { return c.agree("n2") }, c)
+	})
+}
+
+func TestOldLeaderRestarts(t *testing.T) {
+	forGraphs(t, func(t *testing.T, c *cluster) {
+		waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
+
+		c.stop("n0")
+		waitFor(t, "new leader n1", func() bool { return c.agree("n1") }, c)
+
+		// n0 comes back with a fresh state, runs its election and,
+		// as the smallest ID, takes the leadership back.
+		c.start("n0")
+		waitFor(t, "n0 leader again", func() bool { return c.agree("n0") }, c)
+	})
+}
+
+func TestConcurrentElections(t *testing.T) {
+	forGraphs(t, func(t *testing.T, c *cluster) {
+		waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
+
+		// Two nodes start an election at the same moment.
+		start := make(chan struct{})
+		done := make(chan struct{})
+		for _, id := range []string{"n3", "n4"} {
+			n := c.nodes[id]
+			go func() {
+				<-start
+				n.Do(n.startElection)
+				done <- struct{}{}
+			}()
+		}
+		close(start)
+		<-done
+		<-done
+
+		waitFor(t, "single leader n0", func() bool { return c.agree("n0") }, c)
+	})
 }
 
 func TestSingleIsLeaderAndSilent(t *testing.T) {
@@ -199,32 +262,29 @@ func TestSingleIsLeaderAndSilent(t *testing.T) {
 	}
 }
 
-// Heartbeats run alongside the computation and must not disturb it.
-func TestComputeWithHeartbeats(t *testing.T) {
-	for _, gr := range graphs {
-		t.Run(gr.name, func(t *testing.T) {
-			t.Parallel()
-			c := startCluster(t, gr.g)
-			var nodes []*Node
-			for _, id := range topology.IDs(gr.g) {
-				nodes = append(nodes, c.nodes[id])
-			}
+// The election and heartbeats run alongside the computation and must
+// not disturb it.
+func TestComputeWithElection(t *testing.T) {
+	forGraphs(t, func(t *testing.T, c *cluster) {
+		var nodes []*Node
+		for _, id := range topology.IDs(c.g) {
+			nodes = append(nodes, c.nodes[id])
+		}
 
-			if err := c.nodes["n0"].StartCompute(8); err != nil {
-				t.Fatal(err)
-			}
-			var cur totals
-			waitFor(t, "end of computation", func() bool {
-				cur = readTotals(t, nodes)
-				return cur.processed > 0 && cur.processed == cur.created+1
-			}, c)
+		if err := c.nodes["n0"].StartCompute(8); err != nil {
+			t.Fatal(err)
+		}
+		var cur totals
+		waitFor(t, "end of computation", func() bool {
+			cur = readTotals(t, nodes)
+			return cur.processed > 0 && cur.processed == cur.created+1
+		}, c)
 
-			if cur.solutions != 92 {
-				t.Errorf("solutions = %d, want 92", cur.solutions)
-			}
-			if !c.agree("n0") {
-				t.Errorf("membership changed during the computation:\n%s", c.describe())
-			}
-		})
-	}
+		if cur.solutions != 92 {
+			t.Errorf("solutions = %d, want 92", cur.solutions)
+		}
+		if !c.agree("n0") {
+			t.Errorf("membership changed during the computation:\n%s", c.describe())
+		}
+	})
 }

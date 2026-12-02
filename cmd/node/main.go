@@ -50,8 +50,6 @@ func run() error {
 	sendDelay := flag.Duration("send-delay", 0, "delay before each message is sent, e.g. 200ms")
 	recvDelay := flag.Duration("recv-delay", 0, "delay before each received message is handled")
 	jitter := flag.Duration("jitter", 0, "random extra delay up to this value, added to both")
-	heartbeat := flag.Duration("heartbeat", time.Second, "how often a node sends a heartbeat to the leader")
-	failureTimeout := flag.Duration("failure-timeout", 0, "a node silent for this long is dead (default 3 × -heartbeat)")
 	compute := flag.Int("compute", 0, "start computing n-queens for this board size (temporary, until the REST API exists)")
 	flag.Parse()
 
@@ -61,18 +59,12 @@ func run() error {
 	if *sendDelay < 0 || *recvDelay < 0 || *jitter < 0 {
 		return errors.New("-send-delay, -recv-delay and -jitter must not be negative")
 	}
+	if err := node.CheckDelays(*sendDelay, *recvDelay, *jitter); err != nil {
+		return fmt.Errorf("-send-delay, -recv-delay, -jitter: %w", err)
+	}
 	neighbors, members, err := neighborsOf(*id, *neighborsFlag, *topoFile)
 	if err != nil {
 		return err
-	}
-	if *heartbeat <= 0 {
-		return errors.New("-heartbeat must be positive")
-	}
-	if *failureTimeout == 0 {
-		*failureTimeout = 3 * *heartbeat
-	}
-	if *failureTimeout <= *heartbeat {
-		return errors.New("-failure-timeout must be longer than -heartbeat")
 	}
 
 	addr := *listen
@@ -117,7 +109,6 @@ func run() error {
 
 	n := node.New(*id, neighbors, tr, log)
 	n.SetMembers(members)
-	n.SetHeartbeat(*heartbeat, *failureTimeout)
 
 	// REST API. POST /kill calls stop, which cancels ctx and ends Run.
 	srv := &http.Server{Addr: addr, Handler: api.New(n, stop, log, tr).Handler()}

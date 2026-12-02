@@ -20,6 +20,11 @@ const (
 	TypeHeartbeatAck MsgType = "HEARTBEAT_ACK" // leader -> node, carries the live members
 	TypeNodeDown     MsgType = "NODE_DOWN"     // leader -> all, Node is the dead node
 
+	// Bully election (smallest ID wins), also sent directly to node IDs.
+	TypeElection    MsgType = "ELECTION"    // to every smaller ID: "is anyone smaller alive?"
+	TypeOK          MsgType = "OK"          // answer to ELECTION: "yes, I take over"
+	TypeCoordinator MsgType = "COORDINATOR" // to all members: "I am the leader"
+
 	// Topology maintenance (added later).
 	TypeConnect    MsgType = "CONNECT"
 	TypeConnectAck MsgType = "CONNECT_ACK"

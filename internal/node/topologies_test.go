@@ -22,7 +22,8 @@ type countingTransport struct {
 	marks        map[int]int            // snapshot ID -> MARKs sent
 	results      map[int]map[string]int // snapshot ID -> node -> results sent
 	workRequests int
-	sent         int // all messages
+	sent         int            // all messages
+	coordinators map[string]int // node -> COORDINATOR messages it sent
 }
 
 func newCountingTransport(tr transport.Transport) *countingTransport {
@@ -30,6 +31,8 @@ func newCountingTransport(tr transport.Transport) *countingTransport {
 		Transport: tr,
 		marks:     make(map[int]int),
 		results:   make(map[int]map[string]int),
+
+		coordinators: make(map[string]int),
 	}
 }
 
@@ -47,6 +50,8 @@ func (c *countingTransport) Send(to string, m transport.Msg) error {
 		c.results[m.SnapshotID][m.From]++
 	case transport.TypeWorkRequest:
 		c.workRequests++
+	case transport.TypeCoordinator:
+		c.coordinators[m.From]++
 	}
 	c.mu.Unlock()
 	return c.Transport.Send(to, m)
