@@ -22,13 +22,16 @@ type Report struct {
 	Terminated bool // no work left anywhere
 }
 
-// Collect reads results of snapshot id from msgs until it has one
-// from each of `nodes` nodes, or until timeout.
-func Collect(msgs <-chan transport.Msg, id, nodes int, timeout time.Duration) ([]transport.SnapshotResult, error) {
+// Collect reads results of snapshot id from msgs until it has one from
+// every node listed in the members of the first result, or until
+// timeout. The number of nodes changes after failures, so it is not
+// fixed in advance.
+func Collect(msgs <-chan transport.Msg, id int, timeout time.Duration) ([]transport.SnapshotResult, error) {
 	deadline := time.After(timeout)
 	got := make(map[string]transport.SnapshotResult) // keyed by node ID
+	var want []string                                // members from the first result
 
-	for len(got) < nodes {
+	for want == nil || len(Missing(want, got)) > 0 {
 		select {
 		case m, ok := <-msgs:
 			if !ok {
@@ -38,9 +41,12 @@ func Collect(msgs <-chan transport.Msg, id, nodes int, timeout time.Duration) ([
 				continue // not a result of this snapshot
 			}
 			got[m.Snapshot.Node] = *m.Snapshot
+			if want == nil {
+				want = Expected(m)
+			}
 
 		case <-deadline:
-			return nil, fmt.Errorf("timeout: got %d of %d results", len(got), nodes)
+			return nil, fmt.Errorf("timeout: got %d results, missing %v", len(got), Missing(want, got))
 		}
 	}
 
@@ -49,6 +55,26 @@ func Collect(msgs <-chan transport.Msg, id, nodes int, timeout time.Duration) ([
 		results = append(results, r)
 	}
 	return results, nil
+}
+
+// Expected returns the nodes whose results a snapshot needs, taken from
+// one result message: the live members of its sender.
+func Expected(m transport.Msg) []string {
+	if len(m.Members) == 0 {
+		return []string{m.Snapshot.Node} // only the sender is known
+	}
+	return m.Members
+}
+
+// Missing returns the nodes of want that have no result in got.
+func Missing(want []string, got map[string]transport.SnapshotResult) []string {
+	var list []string
+	for _, id := range want {
+		if _, ok := got[id]; !ok {
+			list = append(list, id)
+		}
+	}
+	return list
 }
 
 // Evaluate combines the parts of snapshot id into one report.

@@ -34,9 +34,13 @@ type Node struct {
 	stopped        chan struct{} // closed when Run returns
 	app            AppState
 	waitingForWork bool          // a WORK_REQUEST is out, no answer yet
+	workRequestTo  string        // where the last WORK_REQUEST went, if node dead, abort and resend to another one
 	stepInterval   time.Duration // how often step runs; tests make it shorter
 	snap           snapshot      // running snapshot, zero value = none
-	lastSnapID     int           // ID of the last finished snapshot
+	lastSnapID     int           // ID of the last finished or aborted snapshot, for old mark to not turn on new snapshot
+	lastAbortedID  int           // ID of the last aborted snapshot, 0 if none, for get status
+	mem            membership    // live nodes and the leader
+	elect          election      // running bully election, zero value = none
 }
 
 // New creates a node with the given ID and neighbors. It does not
@@ -47,7 +51,7 @@ func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger
 		neighMap[nb] = true
 	}
 
-	return &Node{
+	n := &Node{
 		ID:        id,
 		Neighbors: neighMap,
 		tr:        tr,
@@ -56,7 +60,19 @@ func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger
 		stopped:   make(chan struct{}),
 
 		stepInterval: defaultStepInterval,
+		mem: membership{
+			heartbeatInterval: defaultHeartbeatInterval,
+			failureTimeout:    defaultFailureTimeout,
+		},
+		elect: election{timeout: defaultElectionTimeout},
 	}
+	// Without a topology file the node knows only itself and its neighbors.
+	g := map[string][]string{id: neighbors}
+	for _, nb := range neighbors {
+		g[nb] = []string{id}
+	}
+	n.SetGraph(g)
+	return n
 }
 
 // Run is the event loop. It receives messages, does periodic work
@@ -72,8 +88,12 @@ func (n *Node) Run(ctx context.Context) error {
 
 	ticker := time.NewTicker(n.stepInterval)
 	defer ticker.Stop()
+	heartbeat := time.NewTicker(n.mem.heartbeatInterval)
+	defer heartbeat.Stop()
 
 	n.log.Info("START", "lc", n.clock.Tick(), "neighbors", n.neighborList())
+	n.startMembership()
+	n.startElection()
 
 	for { // same as while true
 		select { // wait for event
@@ -86,6 +106,9 @@ func (n *Node) Run(ctx context.Context) error {
 
 		case <-ticker.C: // 500ms passed
 			n.step()
+
+		case <-heartbeat.C:
+			n.heartbeatTick()
 
 		case f := <-n.cmds: // do func
 			f()
@@ -148,6 +171,18 @@ func (n *Node) handle(m transport.Msg) {
 		n.onTask(m)
 	case transport.TypeMark:
 		n.onMark(m)
+	case transport.TypeHeartbeat:
+		n.onHeartbeat(m)
+	case transport.TypeHeartbeatAck:
+		n.onHeartbeatAck(m)
+	case transport.TypeNodeDown:
+		n.onNodeDown(m)
+	case transport.TypeElection:
+		n.onElection(m)
+	case transport.TypeOK:
+		n.onOK(m)
+	case transport.TypeCoordinator:
+		n.onCoordinator(m)
 	default:
 		n.log.Warn("unknown message type", "lc", lc, "from", m.From, "type", m.Type)
 	}

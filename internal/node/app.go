@@ -58,6 +58,7 @@ func (n *Node) step() {
 		return
 	}
 	n.waitingForWork = true
+	n.workRequestTo = to
 	n.send(to, transport.Msg{Type: transport.TypeWorkRequest})
 }
 
@@ -83,6 +84,11 @@ func (n *Node) processTask() {
 // onWorkRequest sends half of Pending to the requester, or an empty TASK
 // if there is not enough work.
 func (n *Node) onWorkRequest(m transport.Msg) {
+	if n.mem.down[m.From] {
+		// Late request from a dead node: boards sent to it would be lost.
+		n.log.Warn("WORK_REQUEST ignored, sender is down", "lc", n.clock.Now(), "from", m.From)
+		return
+	}
 	if len(n.app.Pending) < 2 { // node has less than 2 items in todos queue, send empty message
 		n.send(m.From, transport.Msg{Type: transport.TypeTask})
 		return
@@ -99,6 +105,7 @@ func (n *Node) onWorkRequest(m transport.Msg) {
 // onTask adds received boards to Pending and ends waiting for work.
 func (n *Node) onTask(m transport.Msg) {
 	n.waitingForWork = false
+	n.workRequestTo = ""
 	if len(m.Boards) == 0 {
 		return
 	}

@@ -2,16 +2,25 @@ package node
 
 // Status is a read-only view of the node's state, returned by GET /status.
 type Status struct {
-	ID             string   `json:"id"`
-	Neighbors      []string `json:"neighbors"`
-	Clock          int      `json:"clock"`
-	N              int      `json:"n"`
-	Pending        int      `json:"pending"`
-	Solutions      int      `json:"solutions"`
-	WaitingForWork bool     `json:"waitingForWork"`
-	SnapshotActive bool     `json:"snapshotActive"`
-	SnapshotID     int      `json:"snapshotId"`     // running snapshot, 0 if none
-	LastSnapshotID int      `json:"lastSnapshotId"` // last finished snapshot
+	ID                  string              `json:"id"`
+	Neighbors           []string            `json:"neighbors"`
+	Clock               int                 `json:"clock"`
+	N                   int                 `json:"n"`
+	Pending             int                 `json:"pending"`
+	Solutions           int                 `json:"solutions"`
+	WaitingForWork      bool                `json:"waitingForWork"`
+	SnapshotActive      bool                `json:"snapshotActive"`
+	SnapshotID          int                 `json:"snapshotId"`     // running snapshot, 0 if none
+	LastSnapshotID      int                 `json:"lastSnapshotId"` // last finished snapshot
+	Leader              string              `json:"leader"`
+	IsLeader            bool                `json:"isLeader"`
+	Members             []string            `json:"members"`             // live nodes as this node knows them
+	Electing            bool                `json:"electing"`            // ELECTION sent, waiting for OK
+	WaitingCoordinator  bool                `json:"waitingCoordinator"`  // got OK, waiting for COORDINATOR
+	HeartbeatInterval   string              `json:"heartbeatInterval"`   // for information, e.g. "1s"
+	FailureTimeout      string              `json:"failureTimeout"`      // for information, e.g. "3s"
+	Graph               map[string][]string `json:"graph"`               // this node's copy of the graph
+	LastSnapshotAborted int                 `json:"lastSnapshotAborted"` // ID, 0 if none
 }
 
 // Status returns the node's current state. It reads the state inside
@@ -31,6 +40,17 @@ func (n *Node) Status() (Status, error) {
 			SnapshotActive: n.snapshotActive(),
 			SnapshotID:     n.snap.id,
 			LastSnapshotID: n.lastSnapID,
+			Leader:         n.mem.leader,
+			IsLeader:       n.isLeader(),
+			Members:        n.memberList(),
+
+			Electing:           n.elect.electing,
+			WaitingCoordinator: n.elect.waitingCoordinator,
+			HeartbeatInterval:  n.mem.heartbeatInterval.String(),
+			FailureTimeout:     n.mem.failureTimeout.String(),
+
+			Graph:               copyGraph(n.mem.graph),
+			LastSnapshotAborted: n.lastAbortedID,
 		}
 	})
 	if !ok {

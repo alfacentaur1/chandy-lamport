@@ -236,13 +236,13 @@ func TestSetDelay(t *testing.T) {
 	}
 
 	// A missing parameter keeps its value.
-	resp2, err := env.srv.Client().Post(env.srv.URL+"/setDelay?send=1s", "", nil)
+	resp2, err := env.srv.Client().Post(env.srv.URL+"/setDelay?send=300ms", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp2.Body.Close()
 	json.NewDecoder(resp2.Body).Decode(&got)
-	if want := (delaysJSON{Send: "1s", Recv: "100ms", Jitter: "50ms"}); got != want {
+	if want := (delaysJSON{Send: "300ms", Recv: "100ms", Jitter: "50ms"}); got != want {
 		t.Errorf("after partial update = %+v, want %+v", got, want)
 	}
 }
@@ -254,6 +254,9 @@ func TestSetDelayBadInput(t *testing.T) {
 		{"POST", "/setDelay?recv=-5ms", 400, "BAD_REQUEST"},
 		{"POST", "/setDelay?jitter=10", 400, "BAD_REQUEST"}, // no unit
 		{"POST", "/delay", 404, "NOT_FOUND"},                // old endpoint is gone
+		// 2 × 800ms > failureTimeout / 2: false failure detections.
+		{"POST", "/setDelay?send=800ms", 400, "BAD_REQUEST"},
+		{"POST", "/setDelay?send=300ms&recv=300ms&jitter=200ms", 400, "BAD_REQUEST"},
 	})
 
 	// A rejected request must not change anything.
