@@ -104,11 +104,17 @@ func (n *Node) onSnapshotResult(m transport.Msg) {
 		"nodes", len(p.parts), "epoch", n.epoch)
 }
 
+// partialTimeoutFactor × failureTimeout is how long a keeper waits for
+// the rest of a snapshot's results. With the largest delays CheckDelays
+// allows, results of a large graph arrive up to about one failureTimeout
+// apart, so a single failureTimeout would drop good snapshots.
+const partialTimeoutFactor = 3
+
 // dropOldPartials forgets snapshots that stayed incomplete for longer
-// than failureTimeout. Called on every heartbeat tick.
+// than partialTimeoutFactor × failureTimeout. Called on every heartbeat tick.
 func (n *Node) dropOldPartials() {
 	for id, p := range n.partials {
-		if time.Since(p.first) > n.mem.failureTimeout {
+		if time.Since(p.first) > partialTimeoutFactor*n.mem.failureTimeout {
 			delete(n.partials, id)
 			n.log.Info("SNAPSHOT_INCOMPLETE dropped", "lc", n.clock.Now(), "snapshot", id,
 				"missing", collector.Missing(p.want, p.parts))
