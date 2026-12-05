@@ -20,6 +20,15 @@ const (
 	testElection  = 40 * time.Millisecond
 )
 
+// timing is the heartbeat interval, failure timeout and election
+// timeout of a test cluster.
+type timing struct {
+	heartbeat, timeout, election time.Duration
+}
+
+// testTiming is the default timing of test clusters.
+var testTiming = timing{testHeartbeat, testTimeout, testElection}
+
 // cluster is a set of running nodes on one in-memory network.
 type cluster struct {
 	g      topology.Graph
@@ -29,6 +38,7 @@ type cluster struct {
 	cancel map[string]context.CancelFunc
 	done   map[string]chan struct{}
 	leader string // expected leader; "" = the smallest live ID
+	tm     timing // timing of every node
 }
 
 // startCluster runs one node per vertex of g. Every node knows all
@@ -36,25 +46,32 @@ type cluster struct {
 func startCluster(t *testing.T, g topology.Graph) *cluster {
 	t.Helper()
 	mem := transport.NewMemory(time.Millisecond)
-	return startClusterOn(t, g, mem, mem)
+	return startClusterOn(t, g, mem, mem, testTiming)
 }
 
 // startClusterDelay is startCluster with messages delayed by the
 // DelayTransport, like POST /setDelay does.
 func startClusterDelay(t *testing.T, g topology.Graph, send, jitter time.Duration) *cluster {
 	t.Helper()
+	return startClusterDelayTiming(t, g, send, jitter, testTiming)
+}
+
+// startClusterDelayTiming is startClusterDelay with the given timing.
+func startClusterDelayTiming(t *testing.T, g topology.Graph, send, jitter time.Duration, tm timing) *cluster {
+	t.Helper()
 	mem := transport.NewMemory(0)
 	d := transport.NewDelay(mem, slog.New(slog.DiscardHandler))
 	d.SetDelays(send, 0, jitter)
-	return startClusterOn(t, g, d, mem)
+	return startClusterOn(t, g, d, mem, tm)
 }
 
 // startClusterOn runs the nodes on tr, which runs on top of mem (the
 // collector reads mem directly). Closing tr must close mem too.
-func startClusterOn(t *testing.T, g topology.Graph, tr transport.Transport, mem *transport.Memory) *cluster {
+func startClusterOn(t *testing.T, g topology.Graph, tr transport.Transport, mem *transport.Memory, tm timing) *cluster {
 	t.Helper()
 	c := &cluster{
 		g:      g,
+		tm:     tm,
 		tr:     newCountingTransport(tr),
 		nodes:  make(map[string]*Node),
 		cancel: make(map[string]context.CancelFunc),
@@ -97,7 +114,7 @@ func (c *cluster) join(id, via string) {
 // launch sets the test timing and runs n.
 func (c *cluster) launch(n *Node) {
 	id := n.ID
-	n.SetHeartbeat(testHeartbeat, testTimeout, testElection)
+	n.SetHeartbeat(c.tm.heartbeat, c.tm.timeout, c.tm.election)
 	n.stepInterval = time.Millisecond
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -332,22 +349,27 @@ func TestComputeWithElection(t *testing.T) {
 // Delays as large as CheckDelays allows must not cause false failure
 // detections, even while the computation sends many messages: every
 // node sends more heartbeats per second than 1 / delay.
+//
+// The timing is twice the default, so a short pause of the whole test
+// process (all tests run in parallel) is not taken for a failure; the
+// delays are scaled to the CheckDelays limit of this timing.
 func TestNoFalseFailuresAtDelayLimit(t *testing.T) {
-	send, jitter := 12*time.Millisecond, 3*time.Millisecond
-	if 2*(send+jitter) > testTimeout/2 {
+	tm := timing{2 * testHeartbeat, 2 * testTimeout, 2 * testElection}
+	send, jitter := 24*time.Millisecond, 6*time.Millisecond
+	if 2*(send+jitter) > tm.timeout/2 {
 		t.Fatal("bad test: delays over the CheckDelays limit")
 	}
 	for _, gr := range graphs {
 		t.Run(gr.name, func(t *testing.T) {
 			t.Parallel()
-			c := startClusterDelay(t, gr.g, send, jitter)
+			c := startClusterDelayTiming(t, gr.g, send, jitter, tm)
 			waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
 
 			if err := c.nodes["n0"].StartCompute(8); err != nil {
 				t.Fatal(err)
 			}
 			// Nothing to wait for: let ~100 heartbeat intervals pass.
-			time.Sleep(100 * testHeartbeat)
+			time.Sleep(100 * tm.heartbeat)
 			// A node declared dead and taken back keeps the members, but
 			// not its edges, so check the failures and the graph too.
 			c.tr.mu.Lock()
