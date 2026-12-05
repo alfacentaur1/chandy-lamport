@@ -21,6 +21,9 @@ type Status struct {
 	FailureTimeout      string              `json:"failureTimeout"`      // for information, e.g. "3s"
 	Graph               map[string][]string `json:"graph"`               // this node's copy of the graph
 	LastSnapshotAborted int                 `json:"lastSnapshotAborted"` // ID, 0 if none
+
+	Epoch                  int `json:"epoch"`                  // raised by every rollback
+	LastCompleteSnapshotID int `json:"lastCompleteSnapshotId"` // leader and successor: last snapshot with all results, 0 if none
 }
 
 // Status returns the node's current state. It reads the state inside
@@ -51,6 +54,9 @@ func (n *Node) Status() (Status, error) {
 
 			Graph:               copyGraph(n.mem.graph),
 			LastSnapshotAborted: n.lastAbortedID,
+
+			Epoch:                  n.epoch,
+			LastCompleteSnapshotID: n.lastComplete.id,
 		}
 	})
 	if !ok {

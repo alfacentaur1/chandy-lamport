@@ -127,7 +127,7 @@ func (n *Node) recordIfNeeded(m transport.Msg) {
 	n.log.Debug("RECORDED", "lc", n.clock.Now(), "snapshot", n.snap.id, "channel", m.From, "type", m.Type)
 }
 
-// checkDone sends the result to the collector once MARK has arrived
+// checkDone sends the result to the collector and the keepers once MARK has arrived
 // on every incoming channel, and resets the snapshot state.
 func (n *Node) checkDone() {
 	if !n.snapshotActive() { // snapshot not active, nothing to finish
@@ -149,13 +149,23 @@ func (n *Node) checkDone() {
 		Processed: s.Processed,
 		Channels:  n.snap.chRec,
 	}
-	// send the snapshot to collector
-	n.send(transport.CollectorID, transport.Msg{
+	// send the snapshot to the collector and to the keepers, so the
+	// last complete snapshot survives a crash of the leader
+	msg := transport.Msg{
 		Type:       transport.TypeSnapshotResult,
 		SnapshotID: n.snap.id,
 		Snapshot:   &result,
 		Members:    n.memberList(), // the collector waits for these nodes
-	})
+	}
+	n.send(transport.CollectorID, msg)
+	for _, k := range n.keepers() {
+		if k == n.ID {
+			msg.From, msg.Epoch = n.ID, n.epoch
+			n.onSnapshotResult(msg)
+		} else {
+			n.send(k, msg)
+		}
+	}
 	n.log.Info("SNAPSHOT_DONE", "lc", n.clock.Now(), "snapshot", n.snap.id)
 
 	n.lastSnapID = n.snap.id

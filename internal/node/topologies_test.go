@@ -20,7 +20,7 @@ type countingTransport struct {
 
 	mu           sync.Mutex
 	marks        map[int]int            // snapshot ID -> MARKs sent
-	results      map[int]map[string]int // snapshot ID -> node -> results sent
+	results      map[int]map[string]int // snapshot ID -> node -> results sent to the collector
 	workRequests int
 	requestsTo   map[[2]string]int // [from, to] -> WORK_REQUESTs
 	sent         int               // all messages
@@ -46,6 +46,9 @@ func (c *countingTransport) Send(to string, m transport.Msg) error {
 	case transport.TypeMark:
 		c.marks[m.SnapshotID]++
 	case transport.TypeSnapshotResult:
+		if to != transport.CollectorID {
+			break // copy for a keeper
+		}
 		if c.results[m.SnapshotID] == nil {
 			c.results[m.SnapshotID] = make(map[string]int)
 		}

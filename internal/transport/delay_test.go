@@ -116,3 +116,25 @@ func TestDelayCloseDoesNotHang(t *testing.T) {
 		t.Errorf("Send after Close: got %v, want ErrClosed", err)
 	}
 }
+
+// Messages are delayed at the same time, not one after another: with
+// send = recv = 200ms, 50 messages must all arrive after about 400ms,
+// not after 50 × 400ms. Otherwise a node under load falls behind and
+// its heartbeats come too late.
+func TestDelayDoesNotLimitThroughput(t *testing.T) {
+	d, in := newDelayed(t, 200*time.Millisecond, 200*time.Millisecond, 20*time.Millisecond)
+
+	const count = 50
+	start := time.Now()
+	for i := range count {
+		d.Send("B", Msg{From: "A", Clock: i})
+	}
+	expectInOrder(t, in, count)
+	took := time.Since(start)
+	if took < 400*time.Millisecond {
+		t.Errorf("messages arrived after %v, want at least 400ms (send + recv)", took)
+	}
+	if took > 2*time.Second {
+		t.Errorf("%d messages took %v, delays must not add up", count, took)
+	}
+}

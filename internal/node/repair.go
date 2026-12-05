@@ -111,10 +111,6 @@ func (n *Node) cleanupAfter(dead string) {
 		// A global snapshot with a dead node cannot finish and is not valid.
 		n.abortSnapshot("node " + dead + " down")
 	}
-
-	// TODO (step 3): the boards of the dead node (its Pending and TASKs
-	// sent to it) are lost until rollback and redistribution exist.
-	n.log.Warn("WORK_LOST, boards of the dead node are not recovered yet", "lc", n.clock.Now(), "node", dead)
 }
 
 // copyGraph returns a deep copy of g.

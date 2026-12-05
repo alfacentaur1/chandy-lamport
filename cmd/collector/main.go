@@ -41,6 +41,7 @@ func main() {
 // pending is a snapshot whose results are still coming in.
 type pending struct {
 	first   time.Time                           // when its first result arrived
+	epoch   int                                 // epoch of the first result
 	want    []string                            // nodes it needs, nil if unknown
 	results map[string]transport.SnapshotResult // node ID -> result
 }
@@ -127,7 +128,7 @@ func run() error {
 
 			p := snaps[m.SnapshotID]
 			if p == nil {
-				p = &pending{first: time.Now(), results: make(map[string]transport.SnapshotResult)}
+				p = &pending{first: time.Now(), epoch: m.Epoch, results: make(map[string]transport.SnapshotResult)}
 				switch {
 				case len(m.Members) > 0:
 					p.want = m.Members
@@ -145,7 +146,7 @@ func run() error {
 
 			if p.complete(*nodes) {
 				delete(snaps, m.SnapshotID)
-				logReport(log, clock.Now(), collector.Evaluate(m.SnapshotID, values(p.results)))
+				logReport(log, clock.Now(), p.epoch, collector.Evaluate(m.SnapshotID, values(p.results)))
 			}
 
 		case <-ticker.C:
@@ -165,8 +166,8 @@ func run() error {
 }
 
 // logReport writes the evaluation of one snapshot.
-func logReport(log *slog.Logger, lc int, r collector.Report) {
-	log.Info("SNAPSHOT_REPORT", "lc", lc, "snapshot", r.SnapshotID, "nodes", r.Nodes,
+func logReport(log *slog.Logger, lc, epoch int, r collector.Report) {
+	log.Info("SNAPSHOT_REPORT", "lc", lc, "snapshot", r.SnapshotID, "epoch", epoch, "nodes", r.Nodes,
 		"solutions", r.Solutions, "remaining", r.Remaining, "inChannels", r.InChannels,
 		"total", r.Total, "terminated", r.Terminated)
 	if r.Terminated {

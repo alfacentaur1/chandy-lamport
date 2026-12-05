@@ -25,6 +25,9 @@ const (
 	TypeOK          MsgType = "OK"          // answer to ELECTION: "yes, I take over"
 	TypeCoordinator MsgType = "COORDINATOR" // to all members: "I am the leader"
 
+	// Recovery after a failure: leader -> every live node.
+	TypeRollback MsgType = "ROLLBACK" // go back to the last complete snapshot, start a new epoch
+
 	// Topology maintenance (added later).
 	TypeConnect    MsgType = "CONNECT"
 	TypeConnectAck MsgType = "CONNECT_ACK"
@@ -41,15 +44,17 @@ type Msg struct {
 	From       string              `json:"from"`                 // sender ID (IP:port) - unique
 	Type       MsgType             `json:"type"`                 // message type
 	Clock      int                 `json:"clock"`                // Lamport timestamp
+	Epoch      int                 `json:"epoch,omitempty"`      // TASK, WORK_REQUEST, MARK, SNAPSHOT_RESULT, ROLLBACK: epoch of the sender
 	SnapshotID int                 `json:"snapshotId,omitempty"` // MARK, and to discard stale messages
-	Boards     [][]int             `json:"boards,omitempty"`     // TASK: boards handed over
+	Boards     [][]int             `json:"boards,omitempty"`     // TASK: boards handed over; ROLLBACK: boards of dead nodes
 	Neighbors  []string            `json:"neighbors,omitempty"`  // HEARTBEAT, CONNECT_ACK, LEAVE
-	N          int                 `json:"n,omitempty"`          // TASK: board size
-	Snapshot   *SnapshotResult     `json:"snapshot,omitempty"`   // SNAPSHOT_RESULT
-	Members    []string            `json:"members,omitempty"`    // HEARTBEAT_ACK, SNAPSHOT_RESULT: live nodes
+	N          int                 `json:"n,omitempty"`          // TASK, ROLLBACK: board size
+	Snapshot   *SnapshotResult     `json:"snapshot,omitempty"`   // SNAPSHOT_RESULT, ROLLBACK: the receiver's saved part
+	Members    []string            `json:"members,omitempty"`    // HEARTBEAT_ACK, SNAPSHOT_RESULT, ROLLBACK: live nodes
 	Node       string              `json:"node,omitempty"`       // NODE_DOWN: the dead node
 	Down       []string            `json:"down,omitempty"`       // HEARTBEAT_ACK: nodes the leader declared dead
 	Graph      map[string][]string `json:"graph,omitempty"`      // HEARTBEAT_ACK: leader's copy of the graph
+	Solutions  int                 `json:"solutions,omitempty"`  // ROLLBACK: solutions of dead nodes added to the receiver
 }
 
 // SnapshotResult is one node's part of a global snapshot: its saved

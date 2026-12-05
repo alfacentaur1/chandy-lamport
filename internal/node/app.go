@@ -29,6 +29,7 @@ func (n *Node) startCompute(size int) error {
 		N:       size,        // sets board size to size
 		Pending: [][]int{{}}, // empty board start
 	}
+	n.computeN = size
 	n.log.Info("COMPUTE_START", "lc", n.clock.Tick(), "n", size)
 	return nil
 }
@@ -90,7 +91,7 @@ func (n *Node) onWorkRequest(m transport.Msg) {
 		return
 	}
 	if len(n.app.Pending) < 2 { // node has less than 2 items in todos queue, send empty message
-		n.send(m.From, transport.Msg{Type: transport.TypeTask})
+		n.send(m.From, transport.Msg{Type: transport.TypeTask, N: n.app.N})
 		return
 	}
 
@@ -106,6 +107,9 @@ func (n *Node) onWorkRequest(m transport.Msg) {
 func (n *Node) onTask(m transport.Msg) {
 	n.waitingForWork = false
 	n.workRequestTo = ""
+	if m.N > 0 {
+		n.computeN = m.N // remembered for a restart after a failure
+	}
 	if len(m.Boards) == 0 {
 		return
 	}

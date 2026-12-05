@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,9 +35,26 @@ type cluster struct {
 func startCluster(t *testing.T, g topology.Graph) *cluster {
 	t.Helper()
 	mem := transport.NewMemory(time.Millisecond)
+	return startClusterOn(t, g, mem, mem)
+}
+
+// startClusterDelay is startCluster with messages delayed by the
+// DelayTransport, like POST /setDelay does.
+func startClusterDelay(t *testing.T, g topology.Graph, send, jitter time.Duration) *cluster {
+	t.Helper()
+	mem := transport.NewMemory(0)
+	d := transport.NewDelay(mem, slog.New(slog.DiscardHandler))
+	d.SetDelays(send, 0, jitter)
+	return startClusterOn(t, g, d, mem)
+}
+
+// startClusterOn runs the nodes on tr, which runs on top of mem (the
+// collector reads mem directly). Closing tr must close mem too.
+func startClusterOn(t *testing.T, g topology.Graph, tr transport.Transport, mem *transport.Memory) *cluster {
+	t.Helper()
 	c := &cluster{
 		g:      g,
-		tr:     newCountingTransport(mem),
+		tr:     newCountingTransport(tr),
 		nodes:  make(map[string]*Node),
 		cancel: make(map[string]context.CancelFunc),
 		done:   make(map[string]chan struct{}),
@@ -54,7 +72,7 @@ func startCluster(t *testing.T, g topology.Graph) *cluster {
 		for id := range c.nodes {
 			c.stop(id)
 		}
-		mem.Close()
+		tr.Close()
 	})
 	return c
 }
@@ -128,6 +146,7 @@ func (c *cluster) describe() string {
 	for _, id := range c.alive() {
 		st, _ := c.nodes[id].Status()
 		b.WriteString(id + ": leader=" + st.Leader + " members=[" + strings.Join(st.Members, ",") + "]")
+		b.WriteString(" epoch=" + strconv.Itoa(st.Epoch))
 		if st.Electing {
 			b.WriteString(" electing")
 		}
@@ -293,4 +312,30 @@ func TestComputeWithElection(t *testing.T) {
 			t.Errorf("membership changed during the computation:\n%s", c.describe())
 		}
 	})
+}
+
+// Delays as large as CheckDelays allows must not cause false failure
+// detections, even while the computation sends many messages: every
+// node sends more heartbeats per second than 1 / delay.
+func TestNoFalseFailuresAtDelayLimit(t *testing.T) {
+	send, jitter := 12*time.Millisecond, 3*time.Millisecond
+	if 2*(send+jitter) > testTimeout/2 {
+		t.Fatal("bad test: delays over the CheckDelays limit")
+	}
+	for _, gr := range graphs {
+		t.Run(gr.name, func(t *testing.T) {
+			t.Parallel()
+			c := startClusterDelay(t, gr.g, send, jitter)
+			waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
+
+			if err := c.nodes["n0"].StartCompute(8); err != nil {
+				t.Fatal(err)
+			}
+			// Nothing to wait for: let ~100 heartbeat intervals pass.
+			time.Sleep(100 * testHeartbeat)
+			if !c.agree("n0") {
+				t.Errorf("membership changed, live node declared dead:\n%s", c.describe())
+			}
+		})
+	}
 }

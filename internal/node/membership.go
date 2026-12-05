@@ -109,11 +109,13 @@ func (n *Node) startMembership() {
 	n.mem.lastSeen = make(map[string]time.Time)
 	n.mem.down = make(map[string]bool)
 	n.mem.leader = ""
+	n.epochMembers = n.memberList()
 }
 
 // heartbeatTick runs on every heartbeat tick.
 func (n *Node) heartbeatTick() {
 	n.electionTick(time.Now())
+	n.dropOldPartials()
 
 	if len(n.mem.members) == 1 {
 		return // alone: leader of itself, nobody to talk to
@@ -162,6 +164,7 @@ func (n *Node) removeMember(id string) {
 
 	n.repairAfter(id)
 	n.cleanupAfter(id)
+	n.markForRollback(id)
 }
 
 // broadcastNodeDown tells every live member that id is dead.

@@ -41,6 +41,15 @@ type Node struct {
 	lastAbortedID  int           // ID of the last aborted snapshot, 0 if none, for get status
 	mem            membership    // live nodes and the leader
 	elect          election      // running bully election, zero value = none
+
+	// Recovery after failures (rollback.go).
+	epoch        int                      // raised by every rollback; older messages are dropped
+	epochMembers []string                 // live nodes when the epoch started
+	needRollback bool                     // a member died and no rollback has covered it yet
+	deferred     []transport.Msg          // messages of a newer epoch, handled after its ROLLBACK
+	computeN     int                      // board size of the computation, 0 if none was started
+	partials     map[int]*partialSnapshot // leader and successor: results still coming in
+	lastComplete completeSnapshot         // leader and successor: last snapshot with all results
 }
 
 // New creates a node with the given ID and neighbors. It does not
@@ -64,7 +73,8 @@ func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger
 			heartbeatInterval: defaultHeartbeatInterval,
 			failureTimeout:    defaultFailureTimeout,
 		},
-		elect: election{timeout: defaultElectionTimeout},
+		elect:    election{timeout: defaultElectionTimeout},
+		partials: make(map[int]*partialSnapshot),
 	}
 	// Without a topology file the node knows only itself and its neighbors.
 	g := map[string][]string{id: neighbors}
@@ -117,6 +127,8 @@ func (n *Node) Run(ctx context.Context) error {
 			n.log.Info("STOP", "lc", n.clock.Tick())
 			return nil
 		}
+		// After every event, so NODE_DOWN goes out before ROLLBACK.
+		n.rollbackIfNeeded()
 	}
 }
 
@@ -145,10 +157,15 @@ func (n *Node) Do(f func()) bool {
 	}
 }
 
-// send stamps m with the node ID and the logical time and sends it.
+// send stamps m with the node ID, the logical time and, for messages
+// that belong to an epoch, the current epoch, and sends it.
 func (n *Node) send(to string, m transport.Msg) {
 	m.From = n.ID
 	m.Clock = n.clock.Tick()
+	switch m.Type {
+	case transport.TypeTask, transport.TypeWorkRequest, transport.TypeMark, transport.TypeSnapshotResult:
+		m.Epoch = n.epoch
+	}
 
 	if err := n.tr.Send(to, m); err != nil {
 		n.log.Error("SEND failed", "lc", m.Clock, "to", to, "type", m.Type, "err", err)
@@ -161,16 +178,33 @@ func (n *Node) send(to string, m transport.Msg) {
 func (n *Node) handle(m transport.Msg) {
 	lc := n.clock.Update(m.Clock)
 	n.log.Debug("RECV", "lc", lc, "from", m.From, "type", m.Type)
+	n.dispatch(m)
+}
 
+// dispatch calls the handler for m. Computation and snapshot messages
+// are handled only in their own epoch (epochCurrent).
+func (n *Node) dispatch(m transport.Msg) {
 	switch m.Type {
 	case transport.TypeWorkRequest:
-		n.recordIfNeeded(m)
-		n.onWorkRequest(m)
+		if n.epochCurrent(m) {
+			n.recordIfNeeded(m)
+			n.onWorkRequest(m)
+		}
 	case transport.TypeTask:
-		n.recordIfNeeded(m)
-		n.onTask(m)
+		if n.epochCurrent(m) {
+			n.recordIfNeeded(m)
+			n.onTask(m)
+		}
 	case transport.TypeMark:
-		n.onMark(m)
+		if n.epochCurrent(m) {
+			n.onMark(m)
+		}
+	case transport.TypeSnapshotResult:
+		if n.epochCurrent(m) {
+			n.onSnapshotResult(m)
+		}
+	case transport.TypeRollback:
+		n.onRollback(m)
 	case transport.TypeHeartbeat:
 		n.onHeartbeat(m)
 	case transport.TypeHeartbeatAck:
@@ -184,7 +218,7 @@ func (n *Node) handle(m transport.Msg) {
 	case transport.TypeCoordinator:
 		n.onCoordinator(m)
 	default:
-		n.log.Warn("unknown message type", "lc", lc, "from", m.From, "type", m.Type)
+		n.log.Warn("unknown message type", "lc", n.clock.Now(), "from", m.From, "type", m.Type)
 	}
 }
 

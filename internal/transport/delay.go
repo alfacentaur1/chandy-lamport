@@ -13,9 +13,14 @@ import (
 // messages in channels during a snapshot. The delays can be changed
 // at any time from any goroutine.
 //
+// Every message gets its own due time (now + delay + jitter) when it is
+// sent or received, so messages are delayed at the same time, not one
+// after another: a delay adds latency but does not limit how many
+// messages per second get through. A due time is never earlier than
+// the one of the message before, so the order (FIFO) is kept.
+//
 // Send never blocks: each receiver has its own queue and goroutine that
-// waits and then sends, so messages to one receiver keep their order.
-// Received messages are delayed one by one, also keeping their order.
+// passes the messages on at their due time.
 type DelayTransport struct {
 	inner Transport
 	log   *slog.Logger
@@ -31,11 +36,52 @@ type DelayTransport struct {
 	wg   sync.WaitGroup
 }
 
-// delayQueue holds messages waiting to be sent to one receiver.
+// delayed is a message and the time it may be passed on.
+type delayed struct {
+	m   Msg
+	due time.Time
+}
+
+// delayQueue holds messages waiting for their due time, in order.
 type delayQueue struct {
-	mu   sync.Mutex
-	msgs []Msg
-	wake chan struct{} // signals the goroutine that msgs is not empty
+	mu    sync.Mutex
+	msgs  []delayed
+	last  time.Time     // due time of the last added message
+	ended bool          // no more messages will be added
+	wake  chan struct{} // signals the goroutine that msgs changed
+}
+
+func newDelayQueue() *delayQueue {
+	return &delayQueue{wake: make(chan struct{}, 1)}
+}
+
+// push adds m with a due time d from now, but not earlier than the
+// message before it, so the order is kept.
+func (q *delayQueue) push(m Msg, d time.Duration) {
+	q.mu.Lock()
+	due := time.Now().Add(d)
+	if due.Before(q.last) {
+		due = q.last
+	}
+	q.last = due
+	q.msgs = append(q.msgs, delayed{m: m, due: due})
+	q.mu.Unlock()
+	q.signal()
+}
+
+// end tells the goroutine to stop once the queue is empty.
+func (q *delayQueue) end() {
+	q.mu.Lock()
+	q.ended = true
+	q.mu.Unlock()
+	q.signal()
+}
+
+func (q *delayQueue) signal() {
+	select {
+	case q.wake <- struct{}{}:
+	default: // a wake-up is already pending
+	}
 }
 
 // NewDelay returns a DelayTransport around inner with no delays.
@@ -62,6 +108,14 @@ func (t *DelayTransport) Delays() (send, recv, jitter time.Duration) {
 	return time.Duration(t.send.Load()), time.Duration(t.recv.Load()), time.Duration(t.jitter.Load())
 }
 
+// delay returns base plus a random part of the jitter.
+func (t *DelayTransport) delay(base time.Duration) time.Duration {
+	if j := t.jitter.Load(); j > 0 {
+		base += time.Duration(rand.Int64N(j))
+	}
+	return base
+}
+
 // Send queues m for the node with the given ID and returns at once.
 func (t *DelayTransport) Send(to string, m Msg) error {
 	t.mu.Lock()
@@ -71,56 +125,68 @@ func (t *DelayTransport) Send(to string, m Msg) error {
 	}
 	q, ok := t.queues[to]
 	if !ok {
-		q = &delayQueue{wake: make(chan struct{}, 1)}
+		q = newDelayQueue()
 		t.queues[to] = q
 		t.wg.Add(1)
-		go t.sendLoop(to, q)
+		go func() {
+			defer t.wg.Done()
+			t.run(q, func(m Msg) bool {
+				if err := t.inner.Send(to, m); err != nil {
+					t.log.Error("delayed send failed", "to", to, "type", m.Type, "err", err)
+				}
+				return true
+			})
+		}()
 	}
 	t.mu.Unlock()
 
-	q.mu.Lock()
-	q.msgs = append(q.msgs, m)
-	q.mu.Unlock()
-
-	select {
-	case q.wake <- struct{}{}:
-	default: // a wake-up is already pending
-	}
+	q.push(m, t.delay(time.Duration(t.send.Load())))
 	return nil
 }
 
-// sendLoop sends the messages of one queue in order, each after the
-// send delay, until Close.
-func (t *DelayTransport) sendLoop(to string, q *delayQueue) {
-	defer t.wg.Done()
+// run passes the messages of q to deliver in order, each at its due
+// time, until Close, until deliver returns false, or until the queue
+// has ended and is empty.
+func (t *DelayTransport) run(q *delayQueue, deliver func(Msg) bool) {
 	for {
-		select {
-		case <-q.wake:
-		case <-t.done:
-			return
+		q.mu.Lock()
+		empty, ended := len(q.msgs) == 0, q.ended
+		var head delayed
+		if !empty {
+			head = q.msgs[0]
 		}
+		q.mu.Unlock()
 
-		for {
-			q.mu.Lock()
-			empty := len(q.msgs) == 0
-			q.mu.Unlock()
-			if empty {
-				break
-			}
-
-			// Wait first and take the message after, so a message
-			// dropped by Close is still counted in the queue.
-			if !t.wait(time.Duration(t.send.Load())) {
+		if empty {
+			if ended {
 				return
 			}
-			q.mu.Lock()
-			m := q.msgs[0]
-			q.msgs = q.msgs[1:]
-			q.mu.Unlock()
-
-			if err := t.inner.Send(to, m); err != nil {
-				t.log.Error("delayed send failed", "to", to, "type", m.Type, "err", err)
+			select {
+			case <-q.wake:
+				continue
+			case <-t.done:
+				return
 			}
+		}
+
+		// Only messages with later due times are added meanwhile, so
+		// head stays the next one. It is taken out after the wait, so a
+		// message dropped by Close is still counted in the queue.
+		if wait := time.Until(head.due); wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-timer.C:
+			case <-t.done:
+				timer.Stop()
+				return
+			}
+		}
+		q.mu.Lock()
+		q.msgs = q.msgs[1:]
+		q.mu.Unlock()
+
+		if !deliver(head.m) {
+			return
 		}
 	}
 }
@@ -133,52 +199,41 @@ func (t *DelayTransport) Consume(id string) (<-chan Msg, error) {
 		return nil, err
 	}
 
+	q := newDelayQueue()
 	out := make(chan Msg)
-	t.wg.Add(1)
+	t.wg.Add(2)
+
+	// Stamps each message with its due time as soon as it arrives.
 	go func() {
 		defer t.wg.Done()
-		defer close(out)
+		defer q.end()
 		for {
-			var m Msg
-			var ok bool
 			select {
-			case m, ok = <-in:
+			case m, ok := <-in:
 				if !ok {
 					return
 				}
-			case <-t.done:
-				return
-			}
-
-			if !t.wait(time.Duration(t.recv.Load())) {
-				return
-			}
-			select {
-			case out <- m:
+				q.push(m, t.delay(time.Duration(t.recv.Load())))
 			case <-t.done:
 				return
 			}
 		}
 	}()
-	return out, nil
-}
 
-// wait sleeps for base plus a random part of the jitter. It returns
-// false if Close was called meanwhile.
-func (t *DelayTransport) wait(base time.Duration) bool {
-	d := base
-	if j := t.jitter.Load(); j > 0 {
-		d += time.Duration(rand.Int64N(j))
-	}
-	if d <= 0 {
-		return true
-	}
-	select {
-	case <-time.After(d):
-		return true
-	case <-t.done:
-		return false
-	}
+	// Passes them on at their due time.
+	go func() {
+		defer t.wg.Done()
+		defer close(out)
+		t.run(q, func(m Msg) bool {
+			select {
+			case out <- m:
+				return true
+			case <-t.done:
+				return false
+			}
+		})
+	}()
+	return out, nil
 }
 
 // Close stops all goroutines, drops the messages still waiting to be
