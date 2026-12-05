@@ -118,6 +118,10 @@ func (n *Node) onElection(m transport.Msg) {
 	n.send(m.From, transport.Msg{Type: transport.TypeOK})
 
 	if n.isLeader() {
+		// A node sends no heartbeats while it runs an election, but it
+		// asks the leader too: count that as a sign of life, so a series
+		// of elections (e.g. at start) does not get it declared dead.
+		n.mem.lastSeen[m.From] = time.Now()
 		// Already the leader: just tell the asking node.
 		n.send(m.From, transport.Msg{Type: transport.TypeCoordinator})
 		return

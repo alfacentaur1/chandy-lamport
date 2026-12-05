@@ -348,8 +348,16 @@ func TestNoFalseFailuresAtDelayLimit(t *testing.T) {
 			}
 			// Nothing to wait for: let ~100 heartbeat intervals pass.
 			time.Sleep(100 * testHeartbeat)
-			if !c.agree("n0") {
-				t.Errorf("membership changed, live node declared dead:\n%s", c.describe())
+			// A node declared dead and taken back keeps the members, but
+			// not its edges, so check the failures and the graph too.
+			c.tr.mu.Lock()
+			downs := c.tr.nodeDowns
+			c.tr.mu.Unlock()
+			if downs > 0 {
+				t.Errorf("%d NODE_DOWN sent, no node failed", downs)
+			}
+			if err := c.repaired(); err != nil {
+				t.Errorf("graph or membership changed: %v\n%s", err, c.describe())
 			}
 		})
 	}

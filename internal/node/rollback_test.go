@@ -173,3 +173,30 @@ func TestRollback(t *testing.T) {
 		}
 	}
 }
+
+// With delays as large as CheckDelays allows, the results of a snapshot
+// of Tree(7,2) arrive far apart. The keepers must still store it as the
+// last complete snapshot instead of dropping it as incomplete.
+// Started from a leaf, the snapshot needs the most hops: the results
+// come from 2 to 5 hops after the start.
+func TestSnapshotCompleteAtDelayLimit(t *testing.T) {
+	send, jitter := 12*time.Millisecond, 3*time.Millisecond
+	if 2*(send+jitter) > testTimeout/2 {
+		t.Fatal("bad test: delays over the CheckDelays limit")
+	}
+	c := startClusterDelay(t, topology.Tree(nodeIDs(7), 2), send, jitter)
+	c.waitRepaired(t, "start")
+	if err := c.nodes["n0"].StartCompute(8); err != nil {
+		t.Fatal(err)
+	}
+
+	for id := 1; id <= 3; id++ {
+		if err := c.nodes["n6"].StartSnapshot(id); err != nil {
+			t.Fatalf("StartSnapshot(%d): %v", id, err)
+		}
+		if _, err := collector.Collect(c.inbox, id, 5*time.Second); err != nil {
+			t.Fatalf("snapshot %d: %v", id, err)
+		}
+		c.waitComplete(t, id)
+	}
+}

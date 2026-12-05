@@ -27,6 +27,7 @@ type countingTransport struct {
 	coordinators map[string]int    // node -> COORDINATOR messages it sent
 	boardsTo     map[string]int    // node -> boards sent to it in TASKs
 	tasksTo      map[string]int    // node -> TASKs sent to it, also empty ones
+	nodeDowns    int               // NODE_DOWN messages, i.e. failures detected
 }
 
 func newCountingTransport(tr transport.Transport) *countingTransport {
@@ -62,6 +63,8 @@ func (c *countingTransport) Send(to string, m transport.Msg) error {
 		c.requestsTo[[2]string{m.From, to}]++
 	case transport.TypeCoordinator:
 		c.coordinators[m.From]++
+	case transport.TypeNodeDown:
+		c.nodeDowns++
 	case transport.TypeTask:
 		c.boardsTo[to] += len(m.Boards)
 		c.tasksTo[to]++
