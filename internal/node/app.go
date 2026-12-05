@@ -46,6 +46,9 @@ func (n *Node) StartCompute(size int) error {
 
 // step processes one board, or asks a neighbor for work if there is none.
 func (n *Node) step() {
+	if n.leaving {
+		return // takes no new work
+	}
 	if len(n.app.Pending) > 0 {
 		n.processTask()
 		return
@@ -90,7 +93,7 @@ func (n *Node) onWorkRequest(m transport.Msg) {
 		n.log.Warn("WORK_REQUEST ignored, sender is down", "lc", n.clock.Now(), "from", m.From)
 		return
 	}
-	if len(n.app.Pending) < 2 { // node has less than 2 items in todos queue, send empty message
+	if n.leaving || len(n.app.Pending) < 2 { // node has less than 2 items in todos queue, send empty message
 		n.send(m.From, transport.Msg{Type: transport.TypeTask, N: n.app.N})
 		return
 	}
@@ -103,18 +106,24 @@ func (n *Node) onWorkRequest(m transport.Msg) {
 	n.log.Info("TASK_SENT", "lc", n.clock.Now(), "to", m.From, "count", len(given))
 }
 
-// onTask adds received boards to Pending and ends waiting for work.
+// onTask adds received boards (and solutions of a leaving node) to the
+// state and ends waiting for work. A leaving node forwards them instead.
 func (n *Node) onTask(m transport.Msg) {
 	n.waitingForWork = false
 	n.workRequestTo = ""
 	if m.N > 0 {
 		n.computeN = m.N // remembered for a restart after a failure
 	}
+	if n.leaving {
+		n.forwardTask(m)
+		return
+	}
+	n.app.Solutions += m.Solutions
 	if len(m.Boards) == 0 {
 		return
 	}
 
 	n.app.N = m.N
 	n.app.Pending = append(n.app.Pending, m.Boards...)
-	n.log.Info("TASK_RECV", "lc", n.clock.Now(), "from", m.From, "count", len(m.Boards))
+	n.log.Info("TASK_RECV", "lc", n.clock.Now(), "from", m.From, "count", len(m.Boards), "solutions", m.Solutions)
 }

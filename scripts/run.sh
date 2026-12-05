@@ -53,6 +53,8 @@ for id in $IDS; do
 done
 
 FIRST=$(echo "$IDS" | head -n 1)
+LAST=$(echo "$IDS" | tail -n 1)
+NEW="${FIRST%:*}:8090"   # ID for a node that joins later
 cat <<EOF
 
 All running. Try:
@@ -60,6 +62,14 @@ All running. Try:
   curl -X POST "http://$FIRST/snapshot?id=1"     # next ones: id=2, 3, ...
   curl "http://$FIRST/status"
   tail -f logs/collector.log                      # snapshot reports
+
+Join a new node (no -topology; the leader picks its neighbors):
+  bin/node$EXE -id $NEW -join $FIRST >/dev/null 2>logs/${NEW//:/_}.err & echo \$! >> logs/pids
+  curl "http://$NEW/status"                       # leader, neighbors, epoch
+Make a node leave (hands its work to a neighbor, then stops):
+  curl -X POST "http://$LAST/leave"
+Join, leave and failure events in the logs:
+  grep -hE "JOIN_SENT|NODE_JOINED|EDGE_ADDED|JOINED|LEAVE_START|WORK_HANDED_OVER|NODE_LEFT|LEFT|ROLLBACK" logs/*.log
 
 Stop everything:
   kill \$(cat logs/pids) && rm logs/pids

@@ -32,13 +32,15 @@ type completeSnapshot struct {
 type partialSnapshot struct {
 	first time.Time                           // when the first result arrived
 	want  []string                            // members of the first result's sender
+	mixed bool                                // senders had different members
 	parts map[string]transport.SnapshotResult // node ID -> its part
 }
 
-// keepers returns the two smallest live members (leader and successor),
-// which keep the last complete snapshot.
+// keepers returns the first two live members in succession order: the
+// leader and the node that would become leader after it. They keep the
+// last complete snapshot.
 func (n *Node) keepers() []string {
-	list := n.memberList()
+	list := n.succession()
 	return list[:min(2, len(list))]
 }
 
@@ -75,6 +77,9 @@ func (n *Node) onSnapshotResult(m transport.Msg) {
 		n.partials[m.SnapshotID] = p
 	}
 	p.parts[m.Snapshot.Node] = *m.Snapshot
+	if !slices.Equal(collector.Expected(m), p.want) {
+		p.mixed = true // members changed while the snapshot ran
+	}
 	if len(collector.Missing(p.want, p.parts)) > 0 {
 		return
 	}
@@ -91,6 +96,13 @@ func (n *Node) onSnapshotResult(m transport.Msg) {
 	if len(missing) > 0 {
 		n.log.Warn("SNAPSHOT_REJECTED, members died before the rollback", "lc", n.clock.Now(),
 			"snapshot", m.SnapshotID, "missing", missing)
+		return
+	}
+	// Taken while the members changed (join or leave): the new node's
+	// part or the leaving node's handover may be missing.
+	if want := slices.Sorted(slices.Values(p.want)); p.mixed || !slices.Equal(want, n.memberList()) {
+		n.log.Warn("SNAPSHOT_REJECTED, members changed", "lc", n.clock.Now(),
+			"snapshot", m.SnapshotID, "snapshotMembers", want, "members", n.memberList())
 		return
 	}
 
@@ -173,9 +185,10 @@ func (n *Node) startRollback() {
 		}
 		p := snap.parts[id]
 		dead = append(dead, id)
+		inBoards, inSolutions := taskWork(p.Channels)
 		boards = append(boards, p.Pending...)
-		boards = append(boards, taskBoards(p.Channels)...)
-		solutions += p.Solutions
+		boards = append(boards, inBoards...)
+		solutions += p.Solutions + inSolutions
 	}
 
 	epoch := n.epoch + 1
@@ -236,7 +249,9 @@ func (n *Node) onRollback(m transport.Msg) {
 	if s := m.Snapshot; s != nil {
 		st = copyState(AppState{N: s.N, Pending: s.Pending, Solutions: s.Solutions,
 			Created: s.Created, Processed: s.Processed})
-		st.Pending = append(st.Pending, taskBoards(s.Channels)...) // in flight at the snapshot
+		inBoards, inSolutions := taskWork(s.Channels) // in flight at the snapshot
+		st.Pending = append(st.Pending, inBoards...)
+		st.Solutions += inSolutions
 		if st.N == 0 {
 			st.N = m.N
 		}
@@ -271,9 +286,9 @@ func snapshotN(s completeSnapshot) int {
 	return size
 }
 
-// taskBoards returns copies of the boards of all TASKs in channels.
-func taskBoards(channels map[string][]transport.Msg) [][]int {
-	var boards [][]int
+// taskWork returns copies of the boards and the sum of the solutions
+// (handed over by a leaving node) of all TASKs in channels.
+func taskWork(channels map[string][]transport.Msg) (boards [][]int, solutions int) {
 	for _, from := range slices.Sorted(maps.Keys(channels)) {
 		for _, m := range channels[from] {
 			if m.Type != transport.TypeTask {
@@ -282,7 +297,8 @@ func taskBoards(channels map[string][]transport.Msg) [][]int {
 			for _, b := range m.Boards {
 				boards = append(boards, slices.Clone(b))
 			}
+			solutions += m.Solutions
 		}
 	}
-	return boards
+	return boards, solutions
 }

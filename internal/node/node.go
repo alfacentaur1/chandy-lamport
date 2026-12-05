@@ -50,6 +50,16 @@ type Node struct {
 	computeN     int                      // board size of the computation, 0 if none was started
 	partials     map[int]*partialSnapshot // leader and successor: results still coming in
 	lastComplete completeSnapshot         // leader and successor: last snapshot with all results
+
+	// Join and leave (join.go, leave.go).
+	joinVia    string     // set by SetJoin: join through this node at start, no election
+	joining    *joinState // JOIN sent, no JOIN_ACK yet; nil otherwise
+	leaving    bool       // POST /leave: work handed over, only forwards boards
+	heir       string     // leaving: the node that gets our work
+	leaveAt    time.Time  // leaving: when Run ends; zero until LEAVE_ACK
+	leaveRetry time.Time  // leaving: when to send LEAVE (again)
+	leaveSent  bool       // leaving: LEAVE was sent at least once
+	exit       bool       // Run returns after the current event
 }
 
 // New creates a node with the given ID and neighbors. It does not
@@ -103,7 +113,11 @@ func (n *Node) Run(ctx context.Context) error {
 
 	n.log.Info("START", "lc", n.clock.Tick(), "neighbors", n.neighborList())
 	n.startMembership()
-	n.startElection()
+	if n.joinVia != "" {
+		n.startJoin(n.joinVia) // the leader sends us the members, no election
+	} else {
+		n.startElection()
+	}
 
 	for { // same as while true
 		select { // wait for event
@@ -129,6 +143,10 @@ func (n *Node) Run(ctx context.Context) error {
 		}
 		// After every event, so NODE_DOWN goes out before ROLLBACK.
 		n.rollbackIfNeeded()
+		if n.exit {
+			n.log.Info("LEFT", "lc", n.clock.Tick())
+			return nil
+		}
 	}
 }
 
@@ -184,6 +202,15 @@ func (n *Node) handle(m transport.Msg) {
 // dispatch calls the handler for m. Computation and snapshot messages
 // are handled only in their own epoch (epochCurrent).
 func (n *Node) dispatch(m transport.Msg) {
+	if n.joining != nil && m.Type != transport.TypeJoinRedirect && m.Type != transport.TypeJoinAck {
+		n.holdWhileJoining(m)
+		return
+	}
+	if n.leaving {
+		n.dispatchLeaving(m)
+		return
+	}
+
 	switch m.Type {
 	case transport.TypeWorkRequest:
 		if n.epochCurrent(m) {
@@ -205,6 +232,18 @@ func (n *Node) dispatch(m transport.Msg) {
 		}
 	case transport.TypeRollback:
 		n.onRollback(m)
+	case transport.TypeJoin:
+		n.onJoin(m)
+	case transport.TypeJoinRedirect:
+		n.onJoinRedirect(m)
+	case transport.TypeJoinAck:
+		n.onJoinAck(m)
+	case transport.TypeConnect:
+		n.onConnect(m)
+	case transport.TypeLeave:
+		n.onLeave(m)
+	case transport.TypeNodeLeft:
+		n.onNodeLeft(m)
 	case transport.TypeHeartbeat:
 		n.onHeartbeat(m)
 	case transport.TypeHeartbeatAck:

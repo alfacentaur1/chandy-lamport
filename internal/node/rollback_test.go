@@ -107,7 +107,15 @@ func runRollback(t *testing.T, g topology.Graph, kills [][]string, snapshots boo
 		epoch = c.waitRollback(t, epoch)
 	}
 
-	// Snapshots until one shows the end of the computation.
+	c.finishCompute(t, snapID)
+}
+
+// finishCompute takes snapshots, with IDs after lastID, until one shows
+// the end of the computation. Every snapshot must count 92 solutions,
+// and so must the live nodes at the end.
+func (c *cluster) finishCompute(t *testing.T, lastID int) {
+	t.Helper()
+	snapID := lastID
 	deadline := time.Now().Add(60 * time.Second)
 	for {
 		snapID++

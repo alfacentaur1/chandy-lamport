@@ -20,18 +20,23 @@ const (
 	TypeHeartbeatAck MsgType = "HEARTBEAT_ACK" // leader -> node, carries the live members and the graph
 	TypeNodeDown     MsgType = "NODE_DOWN"     // leader -> all, Node is the dead node
 
-	// Bully election (smallest ID wins), also sent directly to node IDs.
-	TypeElection    MsgType = "ELECTION"    // to every smaller ID: "is anyone smaller alive?"
+	// Bully election, also sent directly to node IDs. Nodes are ranked
+	// by the succession order (Order), not by ID.
+	TypeElection    MsgType = "ELECTION"    // to every node before us: "is anyone before me alive?"
 	TypeOK          MsgType = "OK"          // answer to ELECTION: "yes, I take over"
 	TypeCoordinator MsgType = "COORDINATOR" // to all members: "I am the leader"
 
 	// Recovery after a failure: leader -> every live node.
 	TypeRollback MsgType = "ROLLBACK" // go back to the last complete snapshot, start a new epoch
 
-	// Topology maintenance (added later).
-	TypeConnect    MsgType = "CONNECT"
-	TypeConnectAck MsgType = "CONNECT_ACK"
-	TypeLeave      MsgType = "LEAVE"
+	// Join and leave, sent directly to node IDs.
+	TypeJoin         MsgType = "JOIN"          // new node -> via or leader, Node is via
+	TypeJoinRedirect MsgType = "JOIN_REDIRECT" // via -> new node, Node is the leader ("" = election, retry later)
+	TypeJoinAck      MsgType = "JOIN_ACK"      // leader -> new node: members, order, graph, epoch, neighbors, N
+	TypeConnect      MsgType = "CONNECT"       // leader -> new neighbor, Node is the new node
+	TypeLeave        MsgType = "LEAVE"         // leaving node -> heir -> leader, Node is the leaving node
+	TypeLeaveAck     MsgType = "LEAVE_ACK"     // leader -> leaving node
+	TypeNodeLeft     MsgType = "NODE_LEFT"     // leader (or the leaving leader) -> all, Node left the system
 )
 
 // CollectorID is the ID of the process that gathers snapshot results.
@@ -44,17 +49,18 @@ type Msg struct {
 	From       string              `json:"from"`                 // sender ID (IP:port) - unique
 	Type       MsgType             `json:"type"`                 // message type
 	Clock      int                 `json:"clock"`                // Lamport timestamp
-	Epoch      int                 `json:"epoch,omitempty"`      // TASK, WORK_REQUEST, MARK, SNAPSHOT_RESULT, ROLLBACK: epoch of the sender
+	Epoch      int                 `json:"epoch,omitempty"`      // TASK, WORK_REQUEST, MARK, SNAPSHOT_RESULT, ROLLBACK, JOIN_ACK: epoch of the sender
 	SnapshotID int                 `json:"snapshotId,omitempty"` // MARK, and to discard stale messages
 	Boards     [][]int             `json:"boards,omitempty"`     // TASK: boards handed over; ROLLBACK: boards of dead nodes
-	Neighbors  []string            `json:"neighbors,omitempty"`  // HEARTBEAT, CONNECT_ACK, LEAVE
-	N          int                 `json:"n,omitempty"`          // TASK, ROLLBACK: board size
+	Neighbors  []string            `json:"neighbors,omitempty"`  // HEARTBEAT: sender's neighbors; JOIN_ACK: new node's neighbors
+	N          int                 `json:"n,omitempty"`          // TASK, ROLLBACK, JOIN_ACK: board size
 	Snapshot   *SnapshotResult     `json:"snapshot,omitempty"`   // SNAPSHOT_RESULT, ROLLBACK: the receiver's saved part
-	Members    []string            `json:"members,omitempty"`    // HEARTBEAT_ACK, SNAPSHOT_RESULT, ROLLBACK: live nodes
-	Node       string              `json:"node,omitempty"`       // NODE_DOWN: the dead node
+	Members    []string            `json:"members,omitempty"`    // HEARTBEAT_ACK, JOIN_ACK, SNAPSHOT_RESULT, ROLLBACK: live nodes
+	Order      []string            `json:"order,omitempty"`      // HEARTBEAT_ACK, JOIN_ACK: succession order (who becomes leader after whom)
+	Node       string              `json:"node,omitempty"`       // NODE_DOWN, NODE_LEFT, CONNECT, LEAVE: that node; JOIN: via; JOIN_REDIRECT: the leader
 	Down       []string            `json:"down,omitempty"`       // HEARTBEAT_ACK: nodes the leader declared dead
-	Graph      map[string][]string `json:"graph,omitempty"`      // HEARTBEAT_ACK: leader's copy of the graph
-	Solutions  int                 `json:"solutions,omitempty"`  // ROLLBACK: solutions of dead nodes added to the receiver
+	Graph      map[string][]string `json:"graph,omitempty"`      // HEARTBEAT_ACK, JOIN_ACK: leader's copy of the graph
+	Solutions  int                 `json:"solutions,omitempty"`  // ROLLBACK: solutions of dead nodes; TASK: solutions of a leaving node
 }
 
 // SnapshotResult is one node's part of a global snapshot: its saved

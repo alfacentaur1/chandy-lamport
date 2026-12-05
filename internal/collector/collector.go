@@ -90,9 +90,10 @@ func Evaluate(id int, results []transport.SnapshotResult) Report {
 			rep.Total += queens.CountSolutions(b, r.N)
 		}
 
-		// boards that were on their way to the node
+		// boards (and solutions of a leaving node) on their way to the node
 		for _, msgs := range r.Channels {
 			for _, m := range msgs {
+				rep.Solutions += m.Solutions // only TASK has them
 				for _, b := range m.Boards { // only TASK has boards
 					rep.Remaining++
 					rep.InChannels++

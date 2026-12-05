@@ -5,7 +5,9 @@
 //	AMQP_URL=amqp://user:pass@localhost:5672/ node -id 10.0.0.5:8081 -neighbors 10.0.0.6:8081 [-v]
 //
 // Instead of -neighbors, -topology topologies/ring5.json takes the
-// neighbors of -id from a topology file.
+// neighbors of -id from a topology file. -join 10.0.0.6:8081 starts a
+// node without neighbors that joins a running system through that node;
+// the leader chooses its neighbors.
 //
 // The REST API listens on the port from the ID; -listen overrides it,
 // e.g. for local tests with IDs like "A": node -id A -listen :8081 ...
@@ -45,6 +47,7 @@ func run() error {
 	id := flag.String("id", "", "node ID (required)")
 	neighborsFlag := flag.String("neighbors", "", "comma-separated neighbor IDs, e.g. B,C")
 	topoFile := flag.String("topology", "", "topology JSON file; neighbors of -id are taken from it")
+	joinVia := flag.String("join", "", "join a running system through this node ID (no -topology, no -neighbors)")
 	verbose := flag.Bool("v", false, "verbose: also log every sent and received message")
 	listen := flag.String("listen", "", "REST API address, e.g. :8081 (default: port from -id)")
 	sendDelay := flag.Duration("send-delay", 0, "delay before each message is sent, e.g. 200ms")
@@ -61,6 +64,9 @@ func run() error {
 	}
 	if err := node.CheckDelays(*sendDelay, *recvDelay, *jitter); err != nil {
 		return fmt.Errorf("-send-delay, -recv-delay, -jitter: %w", err)
+	}
+	if *joinVia != "" && (*topoFile != "" || *neighborsFlag != "") {
+		return errors.New("-join cannot be used with -topology or -neighbors")
 	}
 	neighbors, graph, err := neighborsOf(*id, *neighborsFlag, *topoFile)
 	if err != nil {
@@ -110,6 +116,9 @@ func run() error {
 	n := node.New(*id, neighbors, tr, log)
 	if graph != nil {
 		n.SetGraph(graph) // every node knows the whole graph and all members
+	}
+	if *joinVia != "" {
+		n.SetJoin(*joinVia) // the leader sends the members and neighbors
 	}
 
 	// REST API. POST /kill calls stop, which cancels ctx and ends Run.

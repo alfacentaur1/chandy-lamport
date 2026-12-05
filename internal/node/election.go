@@ -6,7 +6,9 @@ import (
 	"chandy-lamport-global-snapshot/internal/transport"
 )
 
-// Bully election where the SMALLEST ID wins.
+// Bully election where the node first in the succession order wins
+// (membership.order). For the nodes of the topology this is the
+// smallest ID; nodes that joined later come after them.
 //
 // Messages go straight to member IDs through the transport, not along
 // the graph edges, so the election works on any topology, even when
@@ -26,13 +28,14 @@ type election struct {
 	timeout time.Duration // how long to wait for OK and for COORDINATOR
 }
 
-// smallerMembers returns the live members with a smaller ID than ours.
+// smallerMembers returns the live members before us in the succession order.
 func (n *Node) smallerMembers() []string {
 	var list []string
-	for _, id := range n.memberList() {
-		if id < n.ID {
-			list = append(list, id)
+	for _, id := range n.succession() {
+		if id == n.ID {
+			break
 		}
+		list = append(list, id)
 	}
 	return list
 }
@@ -92,7 +95,7 @@ func (n *Node) electionTick(now time.Time) {
 		// No smaller node answered, so they are all dead and we win.
 		dead := n.smallerMembers()
 		for _, id := range dead {
-			n.removeMember(id)
+			n.removeMember(id, true)
 		}
 		n.becomeCoordinator()
 		for _, id := range dead {
@@ -134,14 +137,15 @@ func (n *Node) onOK(m transport.Msg) {
 	n.elect.coordinatorDeadline = time.Now().Add(n.elect.timeout)
 }
 
-// onCoordinator handles a COORDINATOR. A smaller sender becomes the
-// leader. A bigger sender cannot be the leader while this node is
-// alive, so this node starts an election and bullies it.
+// onCoordinator handles a COORDINATOR. A sender before us in the
+// succession order becomes the leader. A sender after us cannot be the
+// leader while this node is alive, so this node starts an election and
+// bullies it.
 func (n *Node) onCoordinator(m transport.Msg) {
 	n.log.Info("COORDINATOR_RECV", "lc", n.clock.Now(), "from", m.From)
 	n.addMember(m.From)
 
-	if m.From > n.ID {
+	if n.before(n.ID, m.From) {
 		n.startElection()
 		return
 	}
@@ -163,7 +167,7 @@ func (n *Node) onLeaderDown() {
 	n.log.Info("LEADER_DOWN", "lc", n.clock.Tick(), "leader", old)
 	n.mem.leader = ""
 	if n.mem.members[old] {
-		n.removeMember(old)
+		n.removeMember(old, true)
 	}
 	n.startElection()
 }

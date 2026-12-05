@@ -24,11 +24,13 @@ type Server struct {
 	stop   func()       // stops the node, used by POST /kill
 	log    *slog.Logger // request log and internal errors
 	delays Delayer      // message delays, used by /setDelay and /status
+
+	joinTimeout time.Duration // how long POST /join waits; tests make it shorter
 }
 
 // New returns a Server for n. stop is called by POST /kill.
 func New(n *node.Node, stop func(), log *slog.Logger, delays Delayer) *Server {
-	return &Server{node: n, stop: stop, log: log, delays: delays}
+	return &Server{node: n, stop: stop, log: log, delays: delays, joinTimeout: node.JoinTimeout}
 }
 
 // Handler returns the HTTP handler with all routes, wrapped in the
@@ -50,8 +52,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /setDelay", s.setDelay)
 
 	// Topology.
-	mux.HandleFunc("POST /join", s.join)   // TODO
-	mux.HandleFunc("POST /leave", s.leave) // TODO
+	mux.HandleFunc("POST /join", s.join)
+	mux.HandleFunc("POST /leave", s.leave)
 	mux.HandleFunc("POST /kill", s.kill)
 
 	// Everything else, registered last.
@@ -172,25 +174,33 @@ func (s *Server) setDelay(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.currentDelays())
 }
 
-// join connects this node to the system through an existing node.
+// join connects this lone node to a running system through the node
+// via. It answers when the leader has accepted the node (JOIN_ACK).
 //
 //	POST /join?via=10.0.0.5:8081
-//
-// TODO: send CONNECT to the given node, add it as a neighbor,
-// connect to one more of its neighbors.
 func (s *Server) join(w http.ResponseWriter, r *http.Request) {
-	s.writeErr(w, errNotImplemented)
+	via := r.URL.Query().Get("via")
+	if via == "" {
+		s.writeErr(w, errBadRequest{"query parameter via is required"})
+		return
+	}
+	if err := s.node.Join(via, s.joinTimeout); err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"joined": true, "via": via})
 }
 
-// leave disconnects this node gracefully: hands its pending boards to
-// a neighbor and tells the neighbors to reconnect among themselves.
+// leave starts leaving the system gracefully: the node hands its work
+// to a neighbor, tells the leader and then stops by itself.
 //
 //	POST /leave
-//
-// TODO: wait for a running snapshot, send TASK with Pending to a
-// neighbor, send LEAVE with the neighbor list, then stop.
 func (s *Server) leave(w http.ResponseWriter, r *http.Request) {
-	s.writeErr(w, errNotImplemented)
+	if err := s.node.Leave(); err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"leaving": true})
 }
 
 // kill stops the node at once, without telling anyone (simulated crash).

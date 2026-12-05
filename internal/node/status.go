@@ -24,6 +24,10 @@ type Status struct {
 
 	Epoch                  int `json:"epoch"`                  // raised by every rollback
 	LastCompleteSnapshotID int `json:"lastCompleteSnapshotId"` // leader and successor: last snapshot with all results, 0 if none
+
+	Leaving bool     `json:"leaving"` // POST /leave received, the node ends soon
+	Joining bool     `json:"joining"` // JOIN sent, no JOIN_ACK yet
+	Order   []string `json:"order"`   // succession order: who becomes leader after whom
 }
 
 // Status returns the node's current state. It reads the state inside
@@ -57,6 +61,10 @@ func (n *Node) Status() (Status, error) {
 
 			Epoch:                  n.epoch,
 			LastCompleteSnapshotID: n.lastComplete.id,
+
+			Leaving: n.leaving,
+			Joining: n.joining != nil,
+			Order:   n.succession(),
 		}
 	})
 	if !ok {

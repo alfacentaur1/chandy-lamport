@@ -98,8 +98,10 @@ func (n *Node) formerNeighbors(dead string) []string {
 	return slices.Compact(list)
 }
 
-// cleanupAfter cleans up the state that depended on the dead node.
-func (n *Node) cleanupAfter(dead string) {
+// cleanupAfter cleans up the state that depended on a node that failed
+// or left. Only a failure needs a rollback; a node that left has handed
+// its work over, so it just leaves the epoch.
+func (n *Node) cleanupAfter(dead string, failed bool) {
 	if n.waitingForWork && n.workRequestTo == dead {
 		// The answer will never come; step asks another neighbor.
 		n.waitingForWork = false
@@ -108,8 +110,15 @@ func (n *Node) cleanupAfter(dead string) {
 	}
 
 	if n.snapshotActive() {
-		// A global snapshot with a dead node cannot finish and is not valid.
-		n.abortSnapshot("node " + dead + " down")
+		// The node will not send its part and the graph has changed.
+		n.abortSnapshot("node " + dead + " removed")
+	}
+
+	if failed {
+		n.markForRollback(dead)
+	} else {
+		n.epochMembers = slices.DeleteFunc(slices.Clone(n.epochMembers),
+			func(id string) bool { return id == dead })
 	}
 }
 

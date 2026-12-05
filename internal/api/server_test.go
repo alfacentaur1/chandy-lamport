@@ -163,8 +163,39 @@ func TestNotImplemented(t *testing.T) {
 	env := newTestEnv(t)
 	run(t, env.srv, []request{
 		{"GET", "/snapshot/last", 501, "NOT_IMPLEMENTED"},
-		{"POST", "/join", 501, "NOT_IMPLEMENTED"},
-		{"POST", "/leave", 501, "NOT_IMPLEMENTED"},
+	})
+}
+
+func TestJoin(t *testing.T) {
+	env := newTestEnv(t) // A knows B, so it is already part of a system
+	run(t, env.srv, []request{
+		{"POST", "/join", 400, "BAD_REQUEST"},
+		{"POST", "/join?via=C", 409, "ALREADY_MEMBER"},
+	})
+}
+
+func TestJoinTimeout(t *testing.T) {
+	// A lone node joins through a node that does not exist.
+	tr := transport.NewMemory(0)
+	defer tr.Close()
+	n := node.New("A", nil, tr, slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go n.Run(ctx)
+
+	s := New(n, func() {}, slog.New(slog.DiscardHandler), transport.NewDelay(tr, slog.New(slog.DiscardHandler)))
+	s.joinTimeout = 50 * time.Millisecond
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+
+	run(t, srv, []request{{"POST", "/join?via=Z", 504, "JOIN_TIMEOUT"}})
+}
+
+func TestLeave(t *testing.T) {
+	env := newTestEnv(t)
+	run(t, env.srv, []request{
+		{"POST", "/leave", 202, ""},
+		{"POST", "/leave", 409, "LEAVING"},
 	})
 }
 

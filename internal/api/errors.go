@@ -52,6 +52,12 @@ func (s *Server) writeErr(w http.ResponseWriter, err error) {
 		status, code, msg = http.StatusConflict, "SNAPSHOT_RUNNING", err.Error()
 	case errors.Is(err, node.ErrSnapshotOld):
 		status, code, msg = http.StatusConflict, "SNAPSHOT_OLD", err.Error()
+	case errors.Is(err, node.ErrAlreadyMember):
+		status, code, msg = http.StatusConflict, "ALREADY_MEMBER", err.Error()
+	case errors.Is(err, node.ErrLeaving):
+		status, code, msg = http.StatusConflict, "LEAVING", err.Error()
+	case errors.Is(err, node.ErrJoinTimeout):
+		status, code, msg = http.StatusGatewayTimeout, "JOIN_TIMEOUT", err.Error()
 	case errors.Is(err, errNotImplemented):
 		status, code, msg = http.StatusNotImplemented, "NOT_IMPLEMENTED", err.Error()
 	case errors.Is(err, errNotFound):

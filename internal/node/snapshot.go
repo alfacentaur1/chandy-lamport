@@ -92,6 +92,17 @@ func (n *Node) StartSnapshot(id int) error {
 // First MARK: save state, record other channels, send MARKs.
 // Next MARK: stop recording the channel it came from.
 func (n *Node) onMark(m transport.Msg) {
+	if !n.Neighbors[m.From] {
+		// From the graph before a leave or failure: not one of our channels.
+		n.log.Warn("MARK ignored, not a neighbor", "lc", n.clock.Now(),
+			"snapshot", m.SnapshotID, "from", m.From)
+		return
+	}
+	if n.snapshotActive() && m.SnapshotID > n.snap.id {
+		// A newer snapshot started, so the running one cannot finish
+		// any more (e.g. the graph changed under it); do not block on it.
+		n.abortSnapshot("newer snapshot")
+	}
 	if !n.snapshotActive() { // first MARK of this snapshot
 		if m.SnapshotID <= n.lastSnapID { // old snapshot
 			n.log.Warn("MARK ignored, old snapshot", "lc", n.clock.Now(),

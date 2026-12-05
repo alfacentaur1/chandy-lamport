@@ -9,4 +9,7 @@ var (
 	ErrComputeRunning  = errors.New("computation already running")
 	ErrSnapshotRunning = errors.New("snapshot already running")
 	ErrSnapshotOld     = errors.New("snapshot id is not newer than the last one")
+	ErrAlreadyMember   = errors.New("node is already part of a system")
+	ErrJoinTimeout     = errors.New("join did not finish in time")
+	ErrLeaving         = errors.New("node is leaving")
 )

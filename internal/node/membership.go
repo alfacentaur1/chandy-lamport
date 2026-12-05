@@ -47,6 +47,13 @@ type membership struct {
 	// After a failure every node repairs its copy the same way (repair.go).
 	graph map[string][]string
 
+	// order is the succession order: after the leader fails, the first
+	// live node in it becomes the leader. It starts as the sorted IDs of
+	// the topology; a node that joins goes to its end, so it does not
+	// take over just because of a smaller ID. The leader sends it in
+	// every HEARTBEAT_ACK and JOIN_ACK, so all nodes have the same one.
+	order []string
+
 	heartbeatInterval time.Duration
 	failureTimeout    time.Duration
 }
@@ -60,6 +67,7 @@ func (n *Node) SetGraph(g map[string][]string) {
 	for id := range n.mem.graph {
 		n.mem.members[id] = true
 	}
+	n.mem.order = n.memberList()
 }
 
 // SetHeartbeat sets the heartbeat interval, the failure timeout and the
@@ -96,6 +104,41 @@ func (n *Node) memberList() []string {
 	return list
 }
 
+// succession returns the live members in succession order. Members
+// missing from the order come last, sorted by ID.
+func (n *Node) succession() []string {
+	list := n.memberList()
+	slices.SortStableFunc(list, func(a, b string) int {
+		ia, ib := n.rank(a), n.rank(b)
+		switch {
+		case ia < ib:
+			return -1
+		case ia > ib:
+			return 1
+		}
+		return 0 // both missing: keep the ID order of memberList
+	})
+	return list
+}
+
+// rank returns the position of id in the succession order, or
+// len(order) if it is not there.
+func (n *Node) rank(id string) int {
+	if i := slices.Index(n.mem.order, id); i >= 0 {
+		return i
+	}
+	return len(n.mem.order)
+}
+
+// before reports whether a comes before b in the succession order.
+func (n *Node) before(a, b string) bool {
+	ia, ib := n.rank(a), n.rank(b)
+	if ia != ib {
+		return ia < ib
+	}
+	return a < b
+}
+
 // addMember marks id as live, e.g. when it talks to us again.
 func (n *Node) addMember(id string) {
 	n.mem.members[id] = true
@@ -114,7 +157,13 @@ func (n *Node) startMembership() {
 
 // heartbeatTick runs on every heartbeat tick.
 func (n *Node) heartbeatTick() {
-	n.electionTick(time.Now())
+	now := time.Now()
+	if n.leaving {
+		n.leaveTick(now)
+		return
+	}
+	n.joinTick(now)
+	n.electionTick(now)
 	n.dropOldPartials()
 
 	if len(n.mem.members) == 1 {
@@ -148,23 +197,28 @@ func (n *Node) checkMembers() {
 			continue
 		}
 		if time.Since(seen) > n.mem.failureTimeout {
-			n.removeMember(id)
+			n.removeMember(id, true)
 			n.broadcastNodeDown(id) // repair
 		}
 	}
 }
 
-// removeMember forgets a dead node, repairs the graph around it and
-// cleans up what depended on it. Every node calls it for every dead node.
-func (n *Node) removeMember(id string) {
+// removeMember forgets a node that failed (failed = true, needs a
+// rollback) or left (failed = false, handed its work over), repairs the
+// graph around it and cleans up what depended on it. Every node calls it
+// for every such node.
+func (n *Node) removeMember(id string, failed bool) {
 	delete(n.mem.members, id)
 	delete(n.mem.lastSeen, id)
-	n.mem.down[id] = true
-	n.log.Info("NODE_DOWN", "lc", n.clock.Tick(), "node", id, "members", n.memberList())
+	event := "NODE_LEFT"
+	if failed {
+		n.mem.down[id] = true
+		event = "NODE_DOWN"
+	}
+	n.log.Info(event, "lc", n.clock.Tick(), "node", id, "members", n.memberList())
 
 	n.repairAfter(id)
-	n.cleanupAfter(id)
-	n.markForRollback(id)
+	n.cleanupAfter(id, failed)
 }
 
 // broadcastNodeDown tells every live member that id is dead.
@@ -186,6 +240,9 @@ func (n *Node) onHeartbeat(m transport.Msg) {
 
 	if !n.mem.members[m.From] {
 		n.addMember(m.From)
+		if !slices.Contains(n.mem.order, m.From) {
+			n.mem.order = append(n.mem.order, m.From)
+		}
 		n.log.Info("NODE_UP", "lc", n.clock.Now(), "node", m.From, "members", n.memberList())
 	}
 	n.mem.lastSeen[m.From] = time.Now()
@@ -202,6 +259,7 @@ func (n *Node) onHeartbeat(m transport.Msg) {
 	n.send(m.From, transport.Msg{
 		Type:    transport.TypeHeartbeatAck,
 		Members: n.memberList(),
+		Order:   slices.Clone(n.mem.order),
 		Down:    sortedKeys(n.mem.down),
 		Graph:   copyGraph(n.mem.graph),
 	})
@@ -215,7 +273,7 @@ func (n *Node) onHeartbeatAck(m transport.Msg) {
 
 	for _, id := range m.Down {
 		if id != n.ID && n.mem.members[id] {
-			n.removeMember(id)
+			n.removeMember(id, true)
 		}
 	}
 
@@ -225,6 +283,9 @@ func (n *Node) onHeartbeatAck(m transport.Msg) {
 	}
 	n.mem.graph = copyGraph(m.Graph)
 	n.mem.graph[n.ID] = n.neighborList() // our own neighbors we know best
+	if len(m.Order) > 0 {
+		n.mem.order = slices.Clone(m.Order)
+	}
 
 	if n.mem.leader != m.From {
 		n.mem.leader = m.From
@@ -242,7 +303,7 @@ func (n *Node) onNodeDown(m transport.Msg) {
 		return // already removed
 	}
 	wasLeader := m.Node == n.mem.leader
-	n.removeMember(m.Node)
+	n.removeMember(m.Node, true)
 	if wasLeader {
 		n.mem.leader = "" // no heartbeats to the dead leader during the election
 		n.startElection()

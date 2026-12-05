@@ -25,6 +25,8 @@ type countingTransport struct {
 	requestsTo   map[[2]string]int // [from, to] -> WORK_REQUESTs
 	sent         int               // all messages
 	coordinators map[string]int    // node -> COORDINATOR messages it sent
+	boardsTo     map[string]int    // node -> boards sent to it in TASKs
+	tasksTo      map[string]int    // node -> TASKs sent to it, also empty ones
 }
 
 func newCountingTransport(tr transport.Transport) *countingTransport {
@@ -35,6 +37,8 @@ func newCountingTransport(tr transport.Transport) *countingTransport {
 		requestsTo: make(map[[2]string]int),
 
 		coordinators: make(map[string]int),
+		boardsTo:     make(map[string]int),
+		tasksTo:      make(map[string]int),
 	}
 }
 
@@ -58,6 +62,9 @@ func (c *countingTransport) Send(to string, m transport.Msg) error {
 		c.requestsTo[[2]string{m.From, to}]++
 	case transport.TypeCoordinator:
 		c.coordinators[m.From]++
+	case transport.TypeTask:
+		c.boardsTo[to] += len(m.Boards)
+		c.tasksTo[to]++
 	}
 	c.mu.Unlock()
 	return c.Transport.Send(to, m)

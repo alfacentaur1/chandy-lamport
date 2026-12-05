@@ -28,6 +28,7 @@ type cluster struct {
 	nodes  map[string]*Node
 	cancel map[string]context.CancelFunc
 	done   map[string]chan struct{}
+	leader string // expected leader; "" = the smallest live ID
 }
 
 // startCluster runs one node per vertex of g. Every node knows all
@@ -82,6 +83,20 @@ func startClusterOn(t *testing.T, g topology.Graph, tr transport.Transport, mem 
 func (c *cluster) start(id string) {
 	n := New(id, c.g[id], c.tr, slog.New(slog.DiscardHandler))
 	n.SetGraph(c.g)
+	c.launch(n)
+}
+
+// join runs a new node with the given ID that joins through via, like
+// node -join via. It replaces a stopped node with the same ID.
+func (c *cluster) join(id, via string) {
+	n := New(id, nil, c.tr, slog.New(slog.DiscardHandler))
+	n.SetJoin(via)
+	c.launch(n)
+}
+
+// launch sets the test timing and runs n.
+func (c *cluster) launch(n *Node) {
+	id := n.ID
 	n.SetHeartbeat(testHeartbeat, testTimeout, testElection)
 	n.stepInterval = time.Millisecond
 

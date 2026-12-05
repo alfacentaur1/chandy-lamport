@@ -19,6 +19,10 @@ import (
 //     connected, no dead neighbor) and equals that copy.
 func (c *cluster) repaired() error {
 	alive := c.alive()
+	leader := c.leader
+	if leader == "" {
+		leader = alive[0]
+	}
 	actual := make(topology.Graph) // from n.Neighbors
 	var copies []map[string][]string
 	for _, id := range alive {
@@ -26,7 +30,7 @@ func (c *cluster) repaired() error {
 		if err != nil {
 			return err
 		}
-		if st.Leader != alive[0] || st.Electing || st.WaitingCoordinator || !slices.Equal(st.Members, alive) {
+		if st.Leader != leader || st.Electing || st.WaitingCoordinator || !slices.Equal(st.Members, alive) {
 			return fmt.Errorf("%s: leader %q, members %v", id, st.Leader, st.Members)
 		}
 		actual[id] = st.Neighbors
