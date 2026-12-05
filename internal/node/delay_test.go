@@ -33,6 +33,7 @@ func TestSnapshotsWithDelays(t *testing.T) {
 	nodes := make(map[string]*Node)
 	for _, id := range topology.IDs(g) {
 		n := New(id, g[id], tr, slog.New(slog.DiscardHandler))
+		n.SetGraph(g) // like -topology: every node knows all nodes
 		n.stepInterval = time.Millisecond
 		nodes[id] = n
 		wg.Add(1)
@@ -59,7 +60,7 @@ func TestSnapshotsWithDelays(t *testing.T) {
 		if err := first.StartSnapshot(id); err != nil {
 			t.Fatalf("StartSnapshot(%d): %v", id, err)
 		}
-		results, err := collector.Collect(inbox, id, len(g), 20*time.Second)
+		results, err := collector.Collect(inbox, id, 20*time.Second)
 		if err != nil {
 			t.Fatalf("snapshot %d: %v", id, err)
 		}

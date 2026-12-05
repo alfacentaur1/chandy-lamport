@@ -21,6 +21,7 @@ type DelayTransport struct {
 	log   *slog.Logger
 
 	send, recv, jitter atomic.Int64 // time.Duration values
+	//send - delay on send, recv - delay on recv, jitter - random values added to it
 
 	mu     sync.Mutex
 	queues map[string]*delayQueue // receiver ID -> outgoing queue

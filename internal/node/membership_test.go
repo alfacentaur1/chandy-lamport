@@ -23,6 +23,7 @@ const (
 type cluster struct {
 	g      topology.Graph
 	tr     *countingTransport
+	inbox  <-chan transport.Msg // collector's messages
 	nodes  map[string]*Node
 	cancel map[string]context.CancelFunc
 	done   map[string]chan struct{}
@@ -40,6 +41,11 @@ func startCluster(t *testing.T, g topology.Graph) *cluster {
 		cancel: make(map[string]context.CancelFunc),
 		done:   make(map[string]chan struct{}),
 	}
+	inbox, err := mem.Consume(transport.CollectorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.inbox = inbox
 	for _, id := range topology.IDs(g) {
 		c.start(id)
 	}
@@ -57,7 +63,7 @@ func startCluster(t *testing.T, g topology.Graph) *cluster {
 // restart a stopped node, which comes back with a fresh state.
 func (c *cluster) start(id string) {
 	n := New(id, c.g[id], c.tr, slog.New(slog.DiscardHandler))
-	n.SetMembers(topology.IDs(c.g))
+	n.SetGraph(c.g)
 	n.SetHeartbeat(testHeartbeat, testTimeout, testElection)
 	n.stepInterval = time.Millisecond
 

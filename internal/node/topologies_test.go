@@ -22,15 +22,17 @@ type countingTransport struct {
 	marks        map[int]int            // snapshot ID -> MARKs sent
 	results      map[int]map[string]int // snapshot ID -> node -> results sent
 	workRequests int
-	sent         int            // all messages
-	coordinators map[string]int // node -> COORDINATOR messages it sent
+	requestsTo   map[[2]string]int // [from, to] -> WORK_REQUESTs
+	sent         int               // all messages
+	coordinators map[string]int    // node -> COORDINATOR messages it sent
 }
 
 func newCountingTransport(tr transport.Transport) *countingTransport {
 	return &countingTransport{
-		Transport: tr,
-		marks:     make(map[int]int),
-		results:   make(map[int]map[string]int),
+		Transport:  tr,
+		marks:      make(map[int]int),
+		results:    make(map[int]map[string]int),
+		requestsTo: make(map[[2]string]int),
 
 		coordinators: make(map[string]int),
 	}
@@ -50,6 +52,7 @@ func (c *countingTransport) Send(to string, m transport.Msg) error {
 		c.results[m.SnapshotID][m.From]++
 	case transport.TypeWorkRequest:
 		c.workRequests++
+		c.requestsTo[[2]string{m.From, to}]++
 	case transport.TypeCoordinator:
 		c.coordinators[m.From]++
 	}
@@ -120,6 +123,7 @@ func runTopology(t *testing.T, g topology.Graph, starter string, seed uint64) {
 	nodes := make(map[string]*Node)
 	for _, id := range topology.IDs(g) {
 		n := New(id, g[id], tr, slog.New(slog.DiscardHandler))
+		n.SetGraph(g) // like -topology: every node knows all nodes
 		n.stepInterval = time.Millisecond
 		nodes[id] = n
 		wg.Add(1)
@@ -163,7 +167,7 @@ func runTopology(t *testing.T, g topology.Graph, starter string, seed uint64) {
 			}
 		}
 
-		results, err := collector.Collect(inbox, id, len(g), 10*time.Second)
+		results, err := collector.Collect(inbox, id, 10*time.Second)
 		if err != nil {
 			t.Fatalf("snapshot %d: %v", id, err)
 		}

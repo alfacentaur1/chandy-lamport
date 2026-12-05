@@ -62,7 +62,7 @@ func run() error {
 	if err := node.CheckDelays(*sendDelay, *recvDelay, *jitter); err != nil {
 		return fmt.Errorf("-send-delay, -recv-delay, -jitter: %w", err)
 	}
-	neighbors, members, err := neighborsOf(*id, *neighborsFlag, *topoFile)
+	neighbors, graph, err := neighborsOf(*id, *neighborsFlag, *topoFile)
 	if err != nil {
 		return err
 	}
@@ -108,7 +108,9 @@ func run() error {
 	defer stop()
 
 	n := node.New(*id, neighbors, tr, log)
-	n.SetMembers(members)
+	if graph != nil {
+		n.SetGraph(graph) // every node knows the whole graph and all members
+	}
 
 	// REST API. POST /kill calls stop, which cancels ctx and ends Run.
 	srv := &http.Server{Addr: addr, Handler: api.New(n, stop, log, tr).Handler()}
@@ -143,18 +145,17 @@ func run() error {
 	return nil
 }
 
-// neighborsOf returns the neighbors of id and the initial members,
-// either from the -neighbors list (members = the neighbors) or from the
-// -topology file (members = all its nodes). Only one may be given.
-func neighborsOf(id, list, topoFile string) (neighbors, members []string, err error) {
+// neighborsOf returns the neighbors of id, either from the -neighbors
+// list or from the -topology file. With a file it also returns the
+// whole graph, otherwise nil. Only one may be given.
+func neighborsOf(id, list, topoFile string) (neighbors []string, g topology.Graph, err error) {
 	if topoFile == "" {
-		nbs := splitList(list)
-		return nbs, nbs, nil
+		return splitList(list), nil, nil
 	}
 	if list != "" {
 		return nil, nil, errors.New("use either -neighbors or -topology, not both")
 	}
-	g, err := topology.Load(topoFile)
+	g, err = topology.Load(topoFile)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -162,7 +163,7 @@ func neighborsOf(id, list, topoFile string) (neighbors, members []string, err er
 	if !ok {
 		return nil, nil, fmt.Errorf("node %q is not in %s", id, topoFile)
 	}
-	return nbs, topology.IDs(g), nil
+	return nbs, g, nil
 }
 
 // splitList splits a comma-separated list and drops empty items.

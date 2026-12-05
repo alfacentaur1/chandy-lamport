@@ -13,6 +13,9 @@ import (
 // the graph is split by a failure. Timeouts are checked on the
 // heartbeat tick (electionTick), so everything runs in the event loop.
 
+// rozeslu vsem mensim election, jestli neposlou ok po 1 vt alespon jeden, jsem nejmensi
+//prijde ok a do 1s neprijde coordinator zprava - reelect
+
 // election is the node's state of a running election.
 type election struct {
 	electing            bool      // ELECTION sent, waiting for OK
@@ -72,6 +75,7 @@ func (n *Node) becomeCoordinator() {
 			n.mem.lastSeen[id] = now
 		}
 	}
+	// send msg to all with my id as leader
 	n.log.Info("LEADER_ELECTED", "lc", n.clock.Tick(), "leader", n.ID, "members", n.memberList())
 
 	for _, id := range n.memberList() {
@@ -107,9 +111,7 @@ func (n *Node) electionTick(now time.Time) {
 // "I am alive and smaller, I take over". Then this node runs its own
 // election, unless it already runs one or is the leader.
 func (n *Node) onElection(m transport.Msg) {
-	if !n.mem.members[m.From] {
-		n.mem.members[m.From] = true // it is alive, it just talked to us
-	}
+	n.addMember(m.From) // it is alive, it just talked to us
 	n.send(m.From, transport.Msg{Type: transport.TypeOK})
 
 	if n.isLeader() {
@@ -137,7 +139,7 @@ func (n *Node) onOK(m transport.Msg) {
 // alive, so this node starts an election and bullies it.
 func (n *Node) onCoordinator(m transport.Msg) {
 	n.log.Info("COORDINATOR_RECV", "lc", n.clock.Now(), "from", m.From)
-	n.mem.members[m.From] = true
+	n.addMember(m.From)
 
 	if m.From > n.ID {
 		n.startElection()
@@ -155,9 +157,13 @@ func (n *Node) onCoordinator(m transport.Msg) {
 }
 
 // onLeaderDown is called when the leader stopped answering heartbeats.
+// when by default 3s didnt receive ack, remove old mem leader, start election
 func (n *Node) onLeaderDown() {
 	old := n.mem.leader
-	delete(n.mem.members, old)
 	n.log.Info("LEADER_DOWN", "lc", n.clock.Tick(), "leader", old)
+	n.mem.leader = ""
+	if n.mem.members[old] {
+		n.removeMember(old)
+	}
 	n.startElection()
 }

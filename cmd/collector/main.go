@@ -1,10 +1,16 @@
 // Command collector gathers the results of global snapshots from all
 // nodes and logs an evaluation of each finished snapshot.
 //
+// Every result carries the live members of its sender; the collector
+// waits for results from the members listed in the first result of a
+// snapshot, so it keeps working after node failures.
+//
 // Usage:
 //
-//	AMQP_URL=amqp://user:pass@localhost:5672/ collector -topology topologies/ring5.json [-timeout 30s] [-v]
-//	AMQP_URL=... collector -nodes 5
+//	AMQP_URL=amqp://user:pass@localhost:5672/ collector [-timeout 30s] [-v]
+//
+// -topology or -nodes are optional; they are used only for results
+// that carry no members.
 package main
 
 import (
@@ -35,14 +41,24 @@ func main() {
 // pending is a snapshot whose results are still coming in.
 type pending struct {
 	first   time.Time                           // when its first result arrived
+	want    []string                            // nodes it needs, nil if unknown
 	results map[string]transport.SnapshotResult // node ID -> result
+}
+
+// complete reports whether all needed results are in. Without a list
+// of nodes it falls back to the count from -nodes.
+func (p *pending) complete(nodes int) bool {
+	if p.want != nil {
+		return len(collector.Missing(p.want, p.results)) == 0
+	}
+	return nodes > 0 && len(p.results) >= nodes
 }
 
 // run parses the flags, connects to RabbitMQ and collects snapshots
 // until Ctrl+C.
 func run() error {
-	topoFile := flag.String("topology", "", "topology JSON file; the number of nodes is taken from it")
-	nodes := flag.Int("nodes", 0, "number of nodes (instead of -topology)")
+	topoFile := flag.String("topology", "", "optional topology JSON file, used for results without members")
+	nodes := flag.Int("nodes", 0, "optional number of nodes (instead of -topology), used for results without members")
 	timeout := flag.Duration("timeout", 30*time.Second, "give up on a snapshot this long after its first result")
 	verbose := flag.Bool("v", false, "verbose logging")
 	flag.Parse()
@@ -57,8 +73,8 @@ func run() error {
 			return err
 		}
 		*nodes = len(g)
-	case *nodes < 1:
-		return errors.New("-topology or a positive -nodes is required")
+	case *nodes < 0:
+		return errors.New("-nodes must not be negative")
 	}
 
 	log, logFile, err := logging.New(transport.CollectorID, *verbose)
@@ -112,6 +128,12 @@ func run() error {
 			p := snaps[m.SnapshotID]
 			if p == nil {
 				p = &pending{first: time.Now(), results: make(map[string]transport.SnapshotResult)}
+				switch {
+				case len(m.Members) > 0:
+					p.want = m.Members
+				case g != nil:
+					p.want = topology.IDs(g)
+				}
 				snaps[m.SnapshotID] = p
 			}
 			if _, dup := p.results[m.Snapshot.Node]; dup {
@@ -119,9 +141,9 @@ func run() error {
 			}
 			p.results[m.Snapshot.Node] = *m.Snapshot
 			log.Debug("RESULT_RECV", "lc", lc, "snapshot", m.SnapshotID, "node", m.Snapshot.Node,
-				"have", len(p.results), "of", *nodes)
+				"have", len(p.results), "want", p.want)
 
-			if len(p.results) == *nodes {
+			if p.complete(*nodes) {
 				delete(snaps, m.SnapshotID)
 				logReport(log, clock.Now(), collector.Evaluate(m.SnapshotID, values(p.results)))
 			}
@@ -131,7 +153,7 @@ func run() error {
 				if time.Since(p.first) > *timeout {
 					delete(snaps, id)
 					log.Warn("SNAPSHOT_TIMEOUT", "lc", clock.Now(), "snapshot", id,
-						"have", len(p.results), "of", *nodes, "missing", missing(g, p.results))
+						"have", len(p.results), "missing", collector.Missing(p.want, p.results))
 				}
 			}
 
@@ -160,18 +182,6 @@ func values(m map[string]transport.SnapshotResult) []transport.SnapshotResult {
 	list := make([]transport.SnapshotResult, 0, len(m))
 	for _, r := range m {
 		list = append(list, r)
-	}
-	return list
-}
-
-// missing returns the nodes of g that have not sent a result. Without
-// a topology the node IDs are unknown, so it returns nil.
-func missing(g topology.Graph, got map[string]transport.SnapshotResult) []string {
-	var list []string
-	for _, id := range topology.IDs(g) {
-		if _, ok := got[id]; !ok {
-			list = append(list, id)
-		}
 	}
 	return list
 }

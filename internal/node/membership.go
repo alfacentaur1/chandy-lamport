@@ -36,21 +36,28 @@ func CheckDelays(send, recv, jitter time.Duration) error {
 // detect failures. Membership messages go directly to node IDs, not
 // along the edges of the graph.
 type membership struct {
-	members     map[string]bool      // live nodes, including this one
-	leader      string               // current leader, "" during an election
-	lastSeen    map[string]time.Time // leader only: last HEARTBEAT arrived per node
-	lastAck     time.Time            // non-leader: last HEARTBEAT_ACK from leader
-	neighborsOf map[string][]string  // leader only: neighbors reported in heartbeats (for step 2)
+	members  map[string]bool      // live nodes, including this one
+	down     map[string]bool      // nodes this node removed as dead
+	leader   string               // current leader, "" during an election
+	lastSeen map[string]time.Time // leader only: last HEARTBEAT arrived per node
+	lastAck  time.Time            // non-leader: last HEARTBEAT_ACK from leader
+
+	// graph is this node's copy of the graph of live nodes. The leader
+	// builds it from heartbeats and sends it in every HEARTBEAT_ACK.
+	// After a failure every node repairs its copy the same way (repair.go).
+	graph map[string][]string
 
 	heartbeatInterval time.Duration
 	failureTimeout    time.Duration
 }
 
-// SetMembers sets the initial set of live nodes. The node itself is
-// always included. Call it before Run.
-func (n *Node) SetMembers(ids []string) {
+// SetGraph sets the whole graph (e.g. from a topology file). Its nodes
+// become the initial members. Call it before Run.
+func (n *Node) SetGraph(g map[string][]string) {
+	n.mem.graph = copyGraph(g)
+	n.mem.graph[n.ID] = n.neighborList()
 	n.mem.members = map[string]bool{n.ID: true}
-	for _, id := range ids {
+	for id := range n.mem.graph {
 		n.mem.members[id] = true
 	}
 }
@@ -89,12 +96,18 @@ func (n *Node) memberList() []string {
 	return list
 }
 
+// addMember marks id as live, e.g. when it talks to us again.
+func (n *Node) addMember(id string) {
+	n.mem.members[id] = true
+	delete(n.mem.down, id)
+}
+
 // startMembership prepares the membership state. There is no leader
 // until the first election ends. Called by Run at start.
 func (n *Node) startMembership() {
 	n.mem.lastAck = time.Now()
 	n.mem.lastSeen = make(map[string]time.Time)
-	n.mem.neighborsOf = make(map[string][]string)
+	n.mem.down = make(map[string]bool)
 	n.mem.leader = ""
 }
 
@@ -104,18 +117,18 @@ func (n *Node) heartbeatTick() {
 
 	if len(n.mem.members) == 1 {
 		return // alone: leader of itself, nobody to talk to
-	}
-	if n.isLeader() {
+	} // im the only node
+	if n.isLeader() { // im leader, check others
 		n.checkMembers()
 		return
 	}
 	if n.mem.leader == "" {
 		return // election running, nobody to send a heartbeat to
-	}
+	} // no leader
 
-	n.send(n.mem.leader, transport.Msg{Type: transport.TypeHeartbeat, Neighbors: n.neighborList()})
+	n.send(n.mem.leader, transport.Msg{Type: transport.TypeHeartbeat, Neighbors: n.neighborList()}) // send heartbeat to leader + neighbors
 
-	if time.Since(n.mem.lastAck) > n.mem.failureTimeout {
+	if time.Since(n.mem.lastAck) > n.mem.failureTimeout { // no ack from leader, leader down
 		n.onLeaderDown()
 	}
 }
@@ -134,21 +147,21 @@ func (n *Node) checkMembers() {
 		}
 		if time.Since(seen) > n.mem.failureTimeout {
 			n.removeMember(id)
-			n.broadcastNodeDown(id)
+			n.broadcastNodeDown(id) // repair
 		}
 	}
 }
 
-// removeMember forgets a dead node and logs what step 2 will have to do.
+// removeMember forgets a dead node, repairs the graph around it and
+// cleans up what depended on it. Every node calls it for every dead node.
 func (n *Node) removeMember(id string) {
 	delete(n.mem.members, id)
 	delete(n.mem.lastSeen, id)
-	delete(n.mem.neighborsOf, id)
+	n.mem.down[id] = true
 	n.log.Info("NODE_DOWN", "lc", n.clock.Tick(), "node", id, "members", n.memberList())
-	if n.Neighbors[id] {
-		// TODO (step 2): remove the edge and reconnect the graph.
-		n.log.Info("NEIGHBOR_DOWN, topology repair not implemented yet", "lc", n.clock.Now(), "node", id)
-	}
+
+	n.repairAfter(id)
+	n.cleanupAfter(id)
 }
 
 // broadcastNodeDown tells every live member that id is dead.
@@ -169,23 +182,46 @@ func (n *Node) onHeartbeat(m transport.Msg) {
 	}
 
 	if !n.mem.members[m.From] {
-		n.mem.members[m.From] = true
+		n.addMember(m.From)
 		n.log.Info("NODE_UP", "lc", n.clock.Now(), "node", m.From, "members", n.memberList())
 	}
 	n.mem.lastSeen[m.From] = time.Now()
-	n.mem.neighborsOf[m.From] = m.Neighbors
 
-	n.send(m.From, transport.Msg{Type: transport.TypeHeartbeatAck, Members: n.memberList()})
+	// The heartbeat may be older than our last repair: drop dead nodes.
+	var nbs []string
+	for _, nb := range m.Neighbors {
+		if n.mem.members[nb] {
+			nbs = append(nbs, nb)
+		}
+	}
+	n.mem.graph[m.From] = nbs
+
+	n.send(m.From, transport.Msg{
+		Type:    transport.TypeHeartbeatAck,
+		Members: n.memberList(),
+		Down:    sortedKeys(n.mem.down),
+		Graph:   copyGraph(n.mem.graph),
+	})
 }
 
-// onHeartbeatAck takes the members and the leader from the leader's answer.
+// onHeartbeatAck takes the members, the graph and the leader from the
+// leader's answer. Nodes the leader declared dead are removed (and the
+// graph repaired) first, with our own graph, before it is replaced.
 func (n *Node) onHeartbeatAck(m transport.Msg) {
 	n.mem.lastAck = time.Now()
 
+	for _, id := range m.Down {
+		if id != n.ID && n.mem.members[id] {
+			n.removeMember(id)
+		}
+	}
+
 	n.mem.members = map[string]bool{n.ID: true}
 	for _, id := range m.Members {
-		n.mem.members[id] = true
+		n.addMember(id)
 	}
+	n.mem.graph = copyGraph(m.Graph)
+	n.mem.graph[n.ID] = n.neighborList() // our own neighbors we know best
 
 	if n.mem.leader != m.From {
 		n.mem.leader = m.From
@@ -208,4 +244,14 @@ func (n *Node) onNodeDown(m transport.Msg) {
 		n.mem.leader = "" // no heartbeats to the dead leader during the election
 		n.startElection()
 	}
+}
+
+// sortedKeys returns the keys of m, sorted.
+func sortedKeys(m map[string]bool) []string {
+	list := make([]string, 0, len(m))
+	for id := range m {
+		list = append(list, id)
+	}
+	slices.Sort(list)
+	return list
 }

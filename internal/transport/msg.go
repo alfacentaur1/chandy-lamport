@@ -17,7 +17,7 @@ const (
 
 	// Membership: sent directly to node IDs, not along graph edges.
 	TypeHeartbeat    MsgType = "HEARTBEAT"     // node -> leader, carries the node's neighbors
-	TypeHeartbeatAck MsgType = "HEARTBEAT_ACK" // leader -> node, carries the live members
+	TypeHeartbeatAck MsgType = "HEARTBEAT_ACK" // leader -> node, carries the live members and the graph
 	TypeNodeDown     MsgType = "NODE_DOWN"     // leader -> all, Node is the dead node
 
 	// Bully election (smallest ID wins), also sent directly to node IDs.
@@ -34,20 +34,22 @@ const (
 // CollectorID is the ID of the process that gathers snapshot results.
 const CollectorID = "collector"
 
-// Msg is the body of every message sent through RabbitMQ.
+// Msg is the body of every message sent through RabbitMQ - this struct defines it.
 // It is encoded as JSON. Fields that a message type does not use
 // are left empty and omitted from the JSON.
 type Msg struct {
-	From       string          `json:"from"`                 // sender ID (IP:port)
-	Type       MsgType         `json:"type"`                 // message type
-	Clock      int             `json:"clock"`                // Lamport timestamp
-	SnapshotID int             `json:"snapshotId,omitempty"` // MARK, and to discard stale messages
-	Boards     [][]int         `json:"boards,omitempty"`     // TASK: boards handed over
-	Neighbors  []string        `json:"neighbors,omitempty"`  // HEARTBEAT, CONNECT_ACK, LEAVE
-	N          int             `json:"n,omitempty"`          // TASK: board size
-	Snapshot   *SnapshotResult `json:"snapshot,omitempty"`   // SNAPSHOT_RESULT
-	Members    []string        `json:"members,omitempty"`    // HEARTBEAT_ACK: live nodes
-	Node       string          `json:"node,omitempty"`       // NODE_DOWN: the dead node
+	From       string              `json:"from"`                 // sender ID (IP:port) - unique
+	Type       MsgType             `json:"type"`                 // message type
+	Clock      int                 `json:"clock"`                // Lamport timestamp
+	SnapshotID int                 `json:"snapshotId,omitempty"` // MARK, and to discard stale messages
+	Boards     [][]int             `json:"boards,omitempty"`     // TASK: boards handed over
+	Neighbors  []string            `json:"neighbors,omitempty"`  // HEARTBEAT, CONNECT_ACK, LEAVE
+	N          int                 `json:"n,omitempty"`          // TASK: board size
+	Snapshot   *SnapshotResult     `json:"snapshot,omitempty"`   // SNAPSHOT_RESULT
+	Members    []string            `json:"members,omitempty"`    // HEARTBEAT_ACK, SNAPSHOT_RESULT: live nodes
+	Node       string              `json:"node,omitempty"`       // NODE_DOWN: the dead node
+	Down       []string            `json:"down,omitempty"`       // HEARTBEAT_ACK: nodes the leader declared dead
+	Graph      map[string][]string `json:"graph,omitempty"`      // HEARTBEAT_ACK: leader's copy of the graph
 }
 
 // SnapshotResult is one node's part of a global snapshot: its saved

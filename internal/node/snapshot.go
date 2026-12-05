@@ -154,11 +154,22 @@ func (n *Node) checkDone() {
 		Type:       transport.TypeSnapshotResult,
 		SnapshotID: n.snap.id,
 		Snapshot:   &result,
+		Members:    n.memberList(), // the collector waits for these nodes
 	})
 	n.log.Info("SNAPSHOT_DONE", "lc", n.clock.Now(), "snapshot", n.snap.id)
 
 	n.lastSnapID = n.snap.id
 
 	// cleanup
+	n.snap = snapshot{}
+}
+
+// abortSnapshot drops the running snapshot, e.g. after a node failure.
+// Late MARKs of it are ignored as old.
+// tldr: snapshot with dead node cannot be valid, notes snap id, deletes snap state and channels
+func (n *Node) abortSnapshot(reason string) {
+	n.log.Info("SNAPSHOT_ABORTED", "lc", n.clock.Tick(), "snapshot", n.snap.id, "reason", reason)
+	n.lastSnapID = n.snap.id
+	n.lastAbortedID = n.snap.id
 	n.snap = snapshot{}
 }

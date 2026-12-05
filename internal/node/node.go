@@ -34,9 +34,11 @@ type Node struct {
 	stopped        chan struct{} // closed when Run returns
 	app            AppState
 	waitingForWork bool          // a WORK_REQUEST is out, no answer yet
+	workRequestTo  string        // where the last WORK_REQUEST went, if node dead, abort and resend to another one
 	stepInterval   time.Duration // how often step runs; tests make it shorter
 	snap           snapshot      // running snapshot, zero value = none
-	lastSnapID     int           // ID of the last finished snapshot
+	lastSnapID     int           // ID of the last finished or aborted snapshot, for old mark to not turn on new snapshot
+	lastAbortedID  int           // ID of the last aborted snapshot, 0 if none, for get status
 	mem            membership    // live nodes and the leader
 	elect          election      // running bully election, zero value = none
 }
@@ -64,7 +66,12 @@ func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger
 		},
 		elect: election{timeout: defaultElectionTimeout},
 	}
-	n.SetMembers(neighbors) // without a topology file: itself and its neighbors
+	// Without a topology file the node knows only itself and its neighbors.
+	g := map[string][]string{id: neighbors}
+	for _, nb := range neighbors {
+		g[nb] = []string{id}
+	}
+	n.SetGraph(g)
 	return n
 }
 
