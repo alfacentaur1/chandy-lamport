@@ -1,0 +1,29 @@
+image: golang:1.27
+
+stages:
+  - lint
+  - test
+
+variables:
+  # Inside the project directory, so GitLab can cache it.
+  GOMODCACHE: $CI_PROJECT_DIR/.gomodcache
+
+cache:
+  key:
+    files:
+      - go.sum
+  paths:
+    - .gomodcache/
+
+lint:
+  stage: lint
+  script:
+    # Only our code: gofmt -l . would also check the module cache.
+    - test -z "$(gofmt -l cmd internal)"
+    - go vet ./...
+
+test:
+  stage: test
+  script:
+    # -race needs cgo; the golang image has gcc.
+    - go test -race -count=3 ./...
