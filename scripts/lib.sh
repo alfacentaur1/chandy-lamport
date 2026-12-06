@@ -1,0 +1,148 @@
+# Helpers for the demo scripts (kill_revive.sh, delay_demo.sh,
+# topology_demo.sh, scenario.sh). Source it, do not run it.
+#
+# The nodes are controlled through their REST APIs (curl). Log lines are
+# read from logs/<id>.log, so the log checks work for nodes started on
+# this machine from the repository root (scripts/run.sh does that).
+# Needs bash 4+ and curl; no jq.
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+TIMEOUT=${TIMEOUT:-600}   # seconds to wait for one event
+
+# step prints a numbered step heading.
+STEP=0
+step() {
+  STEP=$((STEP + 1))
+  printf '\n==> %d. %s\n' "$STEP" "$*"
+}
+
+# info prints an indented line.
+info() { printf '    %s\n' "$*"; }
+
+# die prints an error and stops the script.
+die() {
+  printf '\nERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+# need_nodes MIN ARGS... checks that at least MIN node IDs were given.
+need_nodes() {
+  local min=$1
+  shift
+  if [ $# -lt "$min" ]; then
+    die "usage: $0 <node> <node> ... (at least $min node IDs, e.g. 127.0.0.1:8081)"
+  fi
+}
+
+# --- REST ---------------------------------------------------------------
+
+# api METHOD NODE PATH prints the response body and the HTTP status on
+# the last line.
+api() {
+  curl -s -X "$1" -w '\n%{http_code}' "http://$2$3" || printf '\n000'
+}
+
+# call METHOD NODE PATH shows the request and its answer, and returns
+# non-zero for an HTTP error.
+call() {
+  local out code
+  out=$(api "$@")
+  code=${out##*$'\n'}
+  info "$1 http://$2$3 -> $code ${out%$'\n'*}"
+  [ "$code" -ge 200 ] && [ "$code" -lt 300 ]
+}
+
+# get NODE PATH prints the body of GET PATH (empty if the node does not answer).
+get() { curl -s "http://$1$2" || true; }
+
+# field NAME prints the first value of "NAME": from the JSON on stdin.
+field() { grep -o "\"$1\":[^,}]*" | head -n 1 | cut -d: -f2- | tr -d '"'; }
+
+# members NODE prints the number of members NODE knows.
+members() {
+  get "$1" /status | grep -o '"members":\[[^]]*\]' | grep -o '"[^"]*"' | grep -vc '"members"'
+}
+
+# expected N prints the number of solutions of n-queens for board size N.
+expected() {
+  case $1 in
+    1) echo 1 ;; 2 | 3) echo 0 ;; 4) echo 2 ;; 5) echo 10 ;; 6) echo 4 ;;
+    7) echo 40 ;; 8) echo 92 ;; 9) echo 352 ;; 10) echo 724 ;;
+    *) die "no known total for N=$1" ;;
+  esac
+}
+
+# status_all NODES... prints a one-line summary of every node.
+status_all() {
+  local node st
+  for node in "$@"; do
+    st=$(get "$node" /status)
+    if [ -z "$st" ]; then
+      info "$node: no answer (process stopped)"
+      continue
+    fi
+    info "$node: leader=$(field leader <<<"$st") members=$(members "$node") epoch=$(field epoch <<<"$st")" \
+      "pending=$(field pending <<<"$st") solutions=$(field solutions <<<"$st")" \
+      "terminated=$(field terminated <<<"$st") total=$(field totalSolutions <<<"$st") killed=$(field killed <<<"$st")"
+  done
+}
+
+# --- waiting --------------------------------------------------------------
+
+# wait_until DESCRIPTION COMMAND... runs COMMAND every second until it
+# succeeds, or stops the script after TIMEOUT seconds.
+wait_until() {
+  local what=$1 start=$SECONDS
+  shift
+  printf '    waiting for %s ' "$what"
+  until "$@"; do
+    if [ $((SECONDS - start)) -ge "$TIMEOUT" ]; then
+      echo
+      die "timeout after ${TIMEOUT}s waiting for $what"
+    fi
+    printf '.'
+    sleep 1
+  done
+  printf ' ok (%ds)\n' $((SECONDS - start))
+}
+
+# --- logs -----------------------------------------------------------------
+
+# Lines already in the logs when mark_logs ran are not shown or waited for.
+declare -A LOG_START
+mark_logs() {
+  local f
+  LOG_START=()
+  for f in logs/*.log; do
+    [ -f "$f" ] && LOG_START[$f]=$(wc -l <"$f")
+  done
+}
+
+# new_logs REGEX prints the log lines written since mark_logs that match
+# REGEX, without the time stamp.
+new_logs() {
+  local f
+  for f in logs/*.log; do
+    [ -f "$f" ] || continue
+    tail -n +$((${LOG_START[$f]:-0} + 1)) "$f" | grep -E -- "$1" | sed 's/^time=[^ ]* level=[A-Z]* //' || true
+  done
+}
+
+# has_log REGEX succeeds if a new log line matches REGEX.
+has_log() { [ -n "$(new_logs "$1")" ]; }
+
+# wait_log DESCRIPTION REGEX waits for a new log line matching REGEX and prints the matches.
+wait_log() {
+  wait_until "$1" has_log "$2"
+  new_logs "$2" | sed 's/^/      /'
+}
+
+# show_logs REGEX prints the new log lines matching REGEX.
+show_logs() { new_logs "$1" | sed 's/^/      /'; }
+
+# log_count REGEX prints how many new log lines match REGEX.
+log_count() { new_logs "$1" | wc -l; }
+
+# re ID prints ID escaped for grep -E (IDs contain dots).
+re() { printf '%s' "$1" | sed 's/[.[\*^$()+?{}|]/\&/g'; }

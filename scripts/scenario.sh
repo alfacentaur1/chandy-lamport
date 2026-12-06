@@ -1,43 +1,36 @@
 #!/usr/bin/env bash
 # Batch scenario: controls running nodes through their REST APIs.
 # Start the nodes (and the collector) first, then run this script.
+#
+# Usage: scripts/scenario.sh <node> [<node> ...]
+#   e.g. scripts/scenario.sh 127.0.0.1:8081 127.0.0.1:8082
+# The first node starts the computation and the snapshots.
+# Environment: N (board size, default 8), SNAPSHOTS (default 3), PAUSE
+# (seconds between snapshots, default 2).
 set -euo pipefail
+. "$(dirname "$0")/lib.sh"
 
-# Node API addresses. The first one starts the computation and snapshots.
-NODES=(
-  "localhost:8081"
-  "localhost:8082"
-)
-N=8            # board size
-SNAPSHOTS=3    # how many snapshots to take
-PAUSE=2        # seconds between snapshots
+need_nodes 1 "$@"
+NODES=("$@")
+N=${N:-8}
+SNAPSHOTS=${SNAPSHOTS:-3}
+PAUSE=${PAUSE:-2}
+INITIATOR=${NODES[0]}
 
-INITIATOR="${NODES[0]}"
+step "status before"
+status_all "${NODES[@]}"
+mark_logs
 
-status_all() {
-  for node in "${NODES[@]}"; do
-    echo "--- $node"
-    curl -s "http://$node/status"
-  done
-}
-
-echo "== status before"
-status_all
-
-echo "== compute n=$N on $INITIATOR"
-curl -s -X POST "http://$INITIATOR/compute?n=$N"
-
-# Snapshot IDs must grow, so continue after the last finished one.
-last=$(curl -s "http://$INITIATOR/status" | sed -n 's/.*"lastSnapshotId":\([0-9]*\).*/\1/p')
-id=$(( ${last:-0} + 1 ))
+step "compute n=$N on $INITIATOR"
+call POST "$INITIATOR" "/compute?n=$N" || die "computation not started"
 
 for _ in $(seq "$SNAPSHOTS"); do
   sleep "$PAUSE"
-  echo "== snapshot id=$id on $INITIATOR"
-  curl -s -X POST "http://$INITIATOR/snapshot?id=$id"
-  id=$((id + 1))
+  step "snapshot on $INITIATOR (next free ID)"
+  call POST "$INITIATOR" /snapshot || info "snapshot refused"
 done
 
 sleep "$PAUSE"
-echo "== status after"
-status_all
+step "status after"
+status_all "${NODES[@]}"
+show_logs "msg=(SNAPSHOT_COMPLETE|TERMINATION_DETECTED)"
