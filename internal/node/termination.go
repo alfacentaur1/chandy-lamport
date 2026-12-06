@@ -21,6 +21,9 @@ const (
 	// terminationCheckBeats × heartbeat interval is the shortest time
 	// between two automatic snapshots (2 s).
 	terminationCheckBeats = 2
+	// backoffMaxSteps × step interval is the longest wait for the next
+	// WORK_REQUEST after empty TASKs (500 ms doubling up to 4 s).
+	backoffMaxSteps = 8
 )
 
 // workReport is one member's work counters from a HEARTBEAT.
@@ -37,6 +40,9 @@ type termination struct {
 	selfProcessed int                     // leader: own Processed at the previous tick
 	selfKnown     bool                    // leader: selfProcessed is set
 	lastCheck     time.Time               // leader: when the last automatic snapshot started
+
+	backoff     time.Duration // next wait after an empty TASK, 0 = one step
+	nextRequest time.Time     // no WORK_REQUEST before this
 }
 
 // nextSnapshotID returns an ID newer than every snapshot this node knows.
@@ -140,9 +146,11 @@ func (n *Node) resume(args ...any) {
 	n.setTerminated(false, 0, "COMPUTATION_RESUMED", args...)
 }
 
-// setTerminated changes the flag and logs event.
+// setTerminated changes the flag, resets the work request backoff and
+// logs event.
 func (n *Node) setTerminated(on bool, total int, event string, args ...any) {
 	n.term.terminated, n.term.total = on, total
+	n.resetBackoff()
 	args = append([]any{"lc", n.clock.Tick()}, args...)
 	if on {
 		args = append(args, "solutions", total)
@@ -152,5 +160,21 @@ func (n *Node) setTerminated(on bool, total int, event string, args ...any) {
 
 // canRequestWork reports whether step may send a WORK_REQUEST now.
 func (n *Node) canRequestWork() bool {
-	return !n.term.terminated
+	return !n.term.terminated && !time.Now().Before(n.term.nextRequest)
+}
+
+// backoffAfterEmpty delays the next WORK_REQUEST after an empty TASK,
+// doubling the wait from one step up to backoffMaxSteps steps.
+func (n *Node) backoffAfterEmpty() {
+	if n.term.backoff == 0 {
+		n.term.backoff = n.stepInterval
+	}
+	n.term.nextRequest = time.Now().Add(n.term.backoff)
+	n.term.backoff = min(2*n.term.backoff, backoffMaxSteps*n.stepInterval)
+}
+
+// resetBackoff makes the next WORK_REQUEST go at once, with the shortest wait after it.
+func (n *Node) resetBackoff() {
+	n.term.backoff = 0
+	n.term.nextRequest = time.Time{}
 }

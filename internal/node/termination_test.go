@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"testing"
@@ -277,5 +278,35 @@ func TestTerminationSecondCompute(t *testing.T) {
 	c.checkSolutions(t)
 	if len(c.events.find("COMPUTATION_RESUMED")) == 0 {
 		t.Error("no COMPUTATION_RESUMED logged")
+	}
+}
+
+// An idle node backs off: the gaps between its WORK_REQUESTs (all
+// answered with an empty TASK, no computation yet) grow from one step
+// up to backoffMaxSteps steps. After the termination it sends none.
+func TestTerminationBackoff(t *testing.T) {
+	c := startCluster(t, topology.Pair("n0", "n1"))
+	step := c.nodes["n1"].stepInterval // set before Run, not changed later
+
+	const count = 7
+	waitFor(t, fmt.Sprintf("%d WORK_REQUESTs from n1", count), func() bool {
+		return len(c.requests("n1")) >= count
+	}, c)
+	r := c.requests("n1")
+	for i := range count - 1 {
+		want := min(step<<i, backoffMaxSteps*step) // delays only make gaps longer
+		if gap := r[i+1].Sub(r[i]); gap < want {
+			t.Errorf("gap %d = %v, want at least %v", i, gap, want)
+		}
+	}
+
+	if err := c.nodes["n0"].StartCompute(8); err != nil {
+		t.Fatal(err)
+	}
+	c.waitTerminated(t, 1)
+	before := len(c.requests("n0")) + len(c.requests("n1"))
+	time.Sleep(20 * c.tm.heartbeat)
+	if after := len(c.requests("n0")) + len(c.requests("n1")); after != before {
+		t.Errorf("%d WORK_REQUESTs after the termination, want 0", after-before)
 	}
 }

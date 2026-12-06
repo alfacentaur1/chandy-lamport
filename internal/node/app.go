@@ -57,7 +57,7 @@ func (n *Node) step() {
 		return
 	}
 	if n.waitingForWork || !n.canRequestWork() {
-		return // terminated
+		return // terminated, or waiting after empty TASKs
 	}
 
 	to, ok := n.randomNeighbor() // if node has neighbor
@@ -126,8 +126,10 @@ func (n *Node) onTask(m transport.Msg) {
 	}
 	n.app.Solutions += m.Solutions
 	if len(m.Boards) == 0 {
+		n.backoffAfterEmpty()
 		return
 	}
+	n.resetBackoff()
 
 	n.app.N = m.N
 	n.app.Pending = append(n.app.Pending, m.Boards...)
