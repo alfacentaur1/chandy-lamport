@@ -178,8 +178,12 @@ func (n *Node) heartbeatTick() {
 		return // election running, nobody to send a heartbeat to
 	} // no leader
 
-	n.send(n.mem.leader, transport.Msg{Type: transport.TypeHeartbeat, Neighbors: n.neighborList(),
-		Pending: len(n.app.Pending), Processed: n.app.Processed}) // neighbors and work counters for the leader
+	hb := transport.Msg{Type: transport.TypeHeartbeat, Neighbors: n.neighborList(),
+		Pending: len(n.app.Pending), Processed: n.app.Processed} // neighbors and work counters for the leader
+	if hb.Pending > 0 {
+		hb.N = n.app.N // board size, for a computation started after termination
+	}
+	n.send(n.mem.leader, hb)
 
 	if time.Since(n.mem.lastAck) > n.mem.failureTimeout { // no ack from leader, leader down
 		n.onLeaderDown()
@@ -269,6 +273,7 @@ func (n *Node) onHeartbeat(m transport.Msg) {
 
 		Terminated: n.term.terminated,
 		Solutions:  n.term.total,
+		N:          n.computeN, // used when Terminated turns false
 	})
 }
 

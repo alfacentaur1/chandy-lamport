@@ -53,7 +53,7 @@ type Msg struct {
 	SnapshotID int                 `json:"snapshotId,omitempty"` // MARK, and to discard stale messages
 	Boards     [][]int             `json:"boards,omitempty"`     // TASK: boards handed over; ROLLBACK: boards of dead nodes
 	Neighbors  []string            `json:"neighbors,omitempty"`  // HEARTBEAT: sender's neighbors; JOIN_ACK: new node's neighbors
-	N          int                 `json:"n,omitempty"`          // TASK, ROLLBACK, JOIN_ACK: board size
+	N          int                 `json:"n,omitempty"`          // TASK, ROLLBACK, JOIN_ACK, HEARTBEAT (with Pending), HEARTBEAT_ACK: board size
 	Snapshot   *SnapshotResult     `json:"snapshot,omitempty"`   // SNAPSHOT_RESULT, ROLLBACK: the receiver's saved part
 	Members    []string            `json:"members,omitempty"`    // HEARTBEAT_ACK, JOIN_ACK, SNAPSHOT_RESULT, ROLLBACK: live nodes
 	Order      []string            `json:"order,omitempty"`      // HEARTBEAT_ACK, JOIN_ACK: succession order (who becomes leader after whom)

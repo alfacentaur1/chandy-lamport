@@ -64,6 +64,9 @@ func (n *Node) noteReport(m transport.Msg) {
 	n.term.reports[m.From] = r[max(0, len(r)-2):]
 	if m.Pending > 0 && n.term.terminated {
 		n.resume("node", m.From)
+		if m.N > 0 {
+			n.computeN = m.N // the new computation's board size
+		}
 	}
 }
 
@@ -133,17 +136,31 @@ func (n *Node) onTerminationAck(m transport.Msg) {
 		n.setTerminated(true, m.Solutions, "COMPUTATION_TERMINATED")
 	case !m.Terminated && n.term.terminated:
 		n.resume("leader", m.From)
+		if m.N > 0 {
+			n.computeN = m.N
+		}
 	}
 }
 
 // resume clears the terminated flag: a new computation has started.
 // Without boards the node keeps only results of the ended computation,
-// so its counters start again from 0 and the new total is right.
+// so its counters start again from 0 and the new total is right. The
+// snapshots of the ended computation are forgotten, so a failure never
+// rolls back to them.
 func (n *Node) resume(args ...any) {
 	if len(n.app.Pending) == 0 {
 		n.app = AppState{N: n.app.N}
 	}
+	n.forgetSnapshots()
 	n.setTerminated(false, 0, "COMPUTATION_RESUMED", args...)
+}
+
+// forgetSnapshots drops the kept snapshots of an earlier computation.
+// Until the new one has a complete snapshot, a rollback restarts it.
+// The ID stays, so late results of old snapshots are still ignored.
+func (n *Node) forgetSnapshots() {
+	n.lastComplete.parts = nil
+	n.partials = make(map[int]*partialSnapshot)
 }
 
 // setTerminated changes the flag, resets the work request backoff and

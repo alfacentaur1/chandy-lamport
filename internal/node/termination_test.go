@@ -310,3 +310,89 @@ func TestTerminationBackoff(t *testing.T) {
 		t.Errorf("%d WORK_REQUESTs after the termination, want 0", after-before)
 	}
 }
+
+// startSecond runs a first computation to its end, then starts a second
+// one from n2 and waits until it has spread to n3. It returns the
+// newest snapshot ID of the first computation.
+func startSecond(t *testing.T) (*cluster, int) {
+	t.Helper()
+	c := startClusterDelay(t, topology.Ring(nodeIDs(5)), 2*time.Millisecond, 2*time.Millisecond)
+	c.waitRepaired(t, "start")
+	if err := c.nodes["n0"].StartCompute(8); err != nil {
+		t.Fatal(err)
+	}
+	c.waitTerminated(t, 1)
+	first := 0
+	for _, id := range c.alive() {
+		st, err := c.nodes[id].Status()
+		if err != nil {
+			t.Fatal(err)
+		}
+		first = max(first, st.LastCompleteSnapshotID)
+	}
+	if first == 0 {
+		t.Fatal("no complete snapshot of the first computation")
+	}
+
+	if err := c.nodes["n2"].StartCompute(8); err != nil {
+		t.Fatal(err)
+	}
+	c.waitWork(t, []string{"n3"})
+	return c, first
+}
+
+// rollbackSnapshot returns the snapshot ID of the only ROLLBACK_START.
+func (c *cluster) rollbackSnapshot(t *testing.T) int {
+	t.Helper()
+	rb := c.events.find("ROLLBACK_START")
+	if len(rb) != 1 {
+		t.Fatalf("%d ROLLBACK_START, want 1", len(rb))
+	}
+	return int(rb[0].attrs["snapshot"].(int64))
+}
+
+// A node dies in a second computation before it has a complete
+// snapshot: the rollback restarts the second computation (snapshot 0),
+// never going back to the first one.
+func TestSecondComputeFailureNoSnapshot(t *testing.T) {
+	c, _ := startSecond(t)
+	c.stop("n3")
+	c.waitRepaired(t, "repair after n3")
+	c.waitTerminated(t, 2)
+	if got := c.rollbackSnapshot(t); got != 0 {
+		t.Errorf("rollback to snapshot %d, want 0 (restart)", got)
+	}
+	c.checkEpoch(t, 1)
+	c.checkSolutions(t)
+}
+
+// With a complete snapshot of the second computation, the rollback
+// uses that one.
+func TestSecondComputeFailureWithSnapshot(t *testing.T) {
+	c, first := startSecond(t)
+	id, _ := c.takeSnapshot(t)
+	c.waitComplete(t, id)
+	if id <= first {
+		t.Fatalf("snapshot %d is not newer than the first computation's %d", id, first)
+	}
+	c.stop("n3")
+	c.waitRepaired(t, "repair after n3")
+	c.waitTerminated(t, 2)
+	if got := c.rollbackSnapshot(t); got != id {
+		t.Errorf("rollback to snapshot %d, want %d", got, id)
+	}
+	c.checkSolutions(t)
+}
+
+// The leader dies in a second computation: its successor must not roll
+// back to a snapshot of the first computation.
+func TestSecondComputeLeaderDies(t *testing.T) {
+	c, first := startSecond(t)
+	c.stop("n0")
+	c.waitRepaired(t, "repair after n0")
+	c.waitTerminated(t, 2)
+	if got := c.rollbackSnapshot(t); got != 0 && got <= first {
+		t.Errorf("rollback to snapshot %d of the first computation (last %d)", got, first)
+	}
+	c.checkSolutions(t)
+}

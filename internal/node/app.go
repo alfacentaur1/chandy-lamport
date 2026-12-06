@@ -31,6 +31,7 @@ func (n *Node) startCompute(size int) error {
 	}
 	n.computeN = size
 	n.log.Info("COMPUTE_START", "lc", n.clock.Tick(), "n", size)
+	n.forgetSnapshots() // keeper: never roll back into an older computation
 	if n.term.terminated {
 		n.resume("node", n.ID)
 	}
