@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 # Starts the collector and every node of a topology file in the background.
 #
-# Usage: scripts/run.sh topologies/ring5.json [N]
+# Usage: scripts/run.sh [-v] topologies/ring5.json [N]
+#   -v  verbose: the nodes and the collector also log every message.
 #   N is the board size used in the printed curl commands (default 8).
 #
 # Needs RabbitMQ (docker compose up -d) and AMQP_URL, either exported
 # or in .env. Logs go to logs/, process IDs to logs/pids.
 set -euo pipefail
 
+VFLAG=""   # -v or empty, used unquoted
+if [ "${1:-}" = "-v" ]; then
+  VFLAG=-v
+  shift
+fi
 if [ $# -lt 1 ]; then
-  echo "usage: $0 <topology.json> [N]" >&2
+  echo "usage: $0 [-v] <topology.json> [N]" >&2
   exit 1
 fi
 TOPO=$1
@@ -40,14 +46,16 @@ go build -o "bin/collector$EXE" ./cmd/collector
 # Node IDs are the keys of the JSON object: lines like  "127.0.0.1:8081": [
 IDS=$(grep -o '"[^"]*": *\[' "$TOPO" | cut -d'"' -f2)
 
-# Each program logs to logs/<id>.log itself; stderr catches startup errors.
-"bin/collector$EXE" -topology "$TOPO" >/dev/null 2>logs/collector.err &
+# Each program logs to logs/<id>.log itself; stderr catches startup
+# errors. Stdout (the same lines as the log) goes to logs/<id>.out and
+# logs/collector.out.
+"bin/collector$EXE" $VFLAG -topology "$TOPO" >logs/collector.out 2>logs/collector.err &
 echo $! >> logs/pids
 echo "started collector"
 
 for id in $IDS; do
   name=${id//:/_}
-  "bin/node$EXE" -id "$id" -topology "$TOPO" >/dev/null 2>"logs/$name.err" &
+  "bin/node$EXE" $VFLAG -id "$id" -topology "$TOPO" >"logs/$name.out" 2>"logs/$name.err" &
   echo $! >> logs/pids
   echo "started node $id"
 done
@@ -59,12 +67,14 @@ cat <<EOF
 
 All running. Try:
   curl -X POST "http://$FIRST/compute?n=$N"
-  curl -X POST "http://$FIRST/snapshot?id=1"     # next ones: id=2, 3, ...
-  curl "http://$FIRST/status"
+  curl -X POST "http://$FIRST/snapshot"           # next free ID; or ?id=5
+  curl "http://$FIRST/status"                     # terminated, totalSolutions
   tail -f logs/collector.log                      # snapshot reports
+  tail -f logs/${FIRST//:/_}.out                  # output of one node
+  grep -hE "TERMINATION_DETECTED|COMPUTATION_(TERMINATED|RESUMED)" logs/*.log
 
 Join a new node (no -topology; the leader picks its neighbors):
-  bin/node$EXE -id $NEW -join $FIRST >/dev/null 2>logs/${NEW//:/_}.err & echo \$! >> logs/pids
+  bin/node$EXE $VFLAG -id $NEW -join $FIRST >logs/${NEW//:/_}.out 2>logs/${NEW//:/_}.err & echo \$! >> logs/pids
   curl "http://$NEW/status"                       # leader, neighbors, epoch
 Make a node leave (hands its work to a neighbor, then stops):
   curl -X POST "http://$LAST/leave"

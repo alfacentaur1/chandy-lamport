@@ -53,7 +53,7 @@ func run() error {
 	sendDelay := flag.Duration("send-delay", 0, "delay before each message is sent, e.g. 200ms")
 	recvDelay := flag.Duration("recv-delay", 0, "delay before each received message is handled")
 	jitter := flag.Duration("jitter", 0, "random extra delay up to this value, added to both")
-	compute := flag.Int("compute", 0, "start computing n-queens for this board size (temporary, until the REST API exists)")
+	compute := flag.Int("compute", 0, "start computing n-queens for this board size")
 	flag.Parse()
 
 	if *id == "" {
