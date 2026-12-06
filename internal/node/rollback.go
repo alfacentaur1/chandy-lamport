@@ -226,7 +226,7 @@ func (n *Node) startRollback() {
 	}
 
 	if snap.id == 0 {
-		n.startCompute(size) // state was cleared everywhere, start again
+		n.beginCompute(size) // state was cleared everywhere, start again
 	}
 }
 

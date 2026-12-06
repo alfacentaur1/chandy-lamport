@@ -19,12 +19,21 @@ type AppState struct {
 }
 
 // startCompute starts a new computation with a single empty board.
-// It returns ErrComputeRunning while this node still has work.
+// It returns ErrComputeRunning while this node still has work or knows
+// of a computation that has not terminated.
 func (n *Node) startCompute(size int) error {
-	if len(n.app.Pending) > 0 {
-		n.log.Warn("COMPUTE_START refused, computation in progress", "lc", n.clock.Now())
+	if len(n.app.Pending) > 0 || (n.computeN > 0 && !n.term.terminated) {
+		n.log.Warn("COMPUTE_START refused, computation in progress", "lc", n.clock.Now(),
+			"pending", len(n.app.Pending), "computeN", n.computeN)
 		return ErrComputeRunning
 	}
+	n.beginCompute(size)
+	return nil
+}
+
+// beginCompute starts a computation without the checks of startCompute;
+// the rollback uses it to restart one.
+func (n *Node) beginCompute(size int) {
 	n.app = AppState{
 		N:       size,        // sets board size to size
 		Pending: [][]int{{}}, // empty board start
@@ -35,7 +44,6 @@ func (n *Node) startCompute(size int) error {
 	if n.term.terminated {
 		n.resume("node", n.ID)
 	}
-	return nil
 }
 
 // StartCompute runs startCompute in the event loop. Safe to call from other goroutines.

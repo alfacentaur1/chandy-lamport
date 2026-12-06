@@ -263,6 +263,12 @@ func (n *Node) dispatch(m transport.Msg) {
 	}
 }
 
+// SetStepInterval sets how often the node does one step of work. It is
+// only for tests (like SetHeartbeat); call it before Run.
+func (n *Node) SetStepInterval(d time.Duration) {
+	n.stepInterval = d
+}
+
 // Clock returns the node's Lamport time. Safe to call from any goroutine.
 func (n *Node) Clock() int {
 	return n.clock.Now()

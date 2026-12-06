@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -132,6 +133,63 @@ func TestCompute(t *testing.T) {
 		// The node steps every 500 ms, so it still has work.
 		{"POST", "/compute?n=8", 409, "COMPUTE_RUNNING"},
 	})
+}
+
+// During a running computation, POST /compute on an idle node that
+// knows of it is refused, and the computation still ends with 92.
+func TestComputeRefusedWhileRunning(t *testing.T) {
+	tr := transport.NewMemory(time.Millisecond)
+	defer tr.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+	start := func(id string, step time.Duration) *node.Node {
+		n := node.New(id, nil, tr, slog.New(slog.DiscardHandler))
+		n.SetHeartbeat(10*time.Millisecond, 60*time.Millisecond, 40*time.Millisecond)
+		n.SetStepInterval(step)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			n.Run(ctx)
+		}()
+		return n
+	}
+	n0 := start("n0", time.Millisecond)
+	n1 := start("n1", time.Hour) // never steps: never asks for work, stays idle
+	srv := httptest.NewServer(New(n1, func() {}, slog.New(slog.DiscardHandler),
+		transport.NewDelay(tr, slog.New(slog.DiscardHandler))).Handler())
+	defer srv.Close()
+
+	if err := n0.StartCompute(8); err != nil {
+		t.Fatal(err)
+	}
+	run(t, srv, []request{
+		{"POST", "/join?via=n0", 200, ""}, // JOIN_ACK tells n1 about the computation
+		{"POST", "/compute?n=8", 409, "COMPUTE_RUNNING"},
+	})
+	if st, err := n1.Status(); err != nil || st.Pending != 0 {
+		t.Fatalf("n1 not idle: %+v %v", st, err)
+	}
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		s0, err0 := n0.Status()
+		s1, err1 := n1.Status()
+		if err0 == nil && err1 == nil && s0.Terminated && s1.Terminated {
+			if s0.TotalSolutions != 92 || s1.TotalSolutions != 92 || s0.Solutions+s1.Solutions != 92 {
+				t.Errorf("totals %d, %d, solutions %d + %d, want 92",
+					s0.TotalSolutions, s1.TotalSolutions, s0.Solutions, s1.Solutions)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no termination: n0 %+v, n1 %+v", s0, s1)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestSnapshot(t *testing.T) {
