@@ -157,7 +157,7 @@ func (n *Node) pickNeighbors(id, via string) []string {
 	if via != id && n.mem.members[via] {
 		nbs = append(nbs, via)
 	}
-	for len(nbs) < 2 {
+	for len(nbs) < 2 { // 1 node
 		best := ""
 		for _, c := range n.memberList() {
 			if c == id || slices.Contains(nbs, c) {
