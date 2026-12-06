@@ -15,4 +15,6 @@ var (
 	ErrKilled          = errors.New("node is killed, call /revive first")
 	ErrNotKilled       = errors.New("node is not killed")
 	ErrNoVia           = errors.New("no node to join through, give via")
+	ErrNoSnapshot      = errors.New("no complete snapshot of the current computation yet")
+	ErrNotKeeper       = errors.New("this node does not keep snapshots")
 )

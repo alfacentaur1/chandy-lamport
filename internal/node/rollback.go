@@ -25,6 +25,7 @@ import (
 // completeSnapshot is a snapshot with a result from every member.
 type completeSnapshot struct {
 	id    int                                 // 0 = none
+	epoch int                                 // epoch it was taken in
 	parts map[string]transport.SnapshotResult // node ID -> its part
 }
 
@@ -106,7 +107,7 @@ func (n *Node) onSnapshotResult(m transport.Msg) {
 		return
 	}
 
-	n.lastComplete = completeSnapshot{id: m.SnapshotID, parts: p.parts}
+	n.lastComplete = completeSnapshot{id: m.SnapshotID, epoch: n.epoch, parts: p.parts}
 	for id := range n.partials {
 		if id < m.SnapshotID {
 			delete(n.partials, id)

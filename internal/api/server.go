@@ -45,7 +45,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Snapshot.
 	mux.HandleFunc("POST /snapshot", s.snapshot)
-	mux.HandleFunc("GET /snapshot/last", s.lastSnapshot) // TODO
+	mux.HandleFunc("GET /snapshot/last", s.lastSnapshot)
 
 	// Testing concurrent situations.
 	mux.HandleFunc("POST /setDelay", s.setDelay)
@@ -131,14 +131,18 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true, "snapshot": id})
 }
 
-// lastSnapshot returns this node's part of the last finished snapshot.
+// lastSnapshot returns the last complete snapshot, with its evaluation
+// and every node's part. Only the keepers (leader and successor) have
+// it; another node answers NOT_KEEPER with the leader's ID.
 //
 //	GET /snapshot/last
-//
-// TODO: keep the last SnapshotResult in the node (set in checkDone)
-// and return it here.
 func (s *Server) lastSnapshot(w http.ResponseWriter, r *http.Request) {
-	s.writeErr(w, errNotImplemented)
+	ls, err := s.node.LastSnapshot()
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ls)
 }
 
 // setDelay changes the delays of sending and receiving messages, to

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -241,11 +242,124 @@ func TestSnapshotOld(t *testing.T) {
 	})
 }
 
-func TestNotImplemented(t *testing.T) {
-	env := newTestEnv(t)
+// A keeper without a complete snapshot answers NO_SNAPSHOT.
+func TestLastSnapshotNone(t *testing.T) {
+	env := newTestEnv(t) // A is the leader of {A, B}: a keeper
 	run(t, env.srv, []request{
-		{"GET", "/snapshot/last", 501, "NOT_IMPLEMENTED"},
+		{"GET", "/snapshot/last", 404, "NO_SNAPSHOT"},
 	})
+}
+
+// lastSnapshotBody is the answer of GET /snapshot/last.
+func lastSnapshotBody(t *testing.T, srv *httptest.Server) (int, node.LastSnapshot, string) {
+	t.Helper()
+	resp, err := srv.Client().Get(srv.URL + "/snapshot/last")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		var body errorBody
+		json.NewDecoder(resp.Body).Decode(&body)
+		return resp.StatusCode, node.LastSnapshot{}, body.Error.Code + ": " + body.Error.Message
+	}
+	var ls node.LastSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&ls); err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, ls, ""
+}
+
+// On Line(n0, n1, n2) the keepers n0 and n1 return the last complete
+// snapshot; n2 answers NOT_KEEPER naming the leader. A new computation
+// forgets the snapshot: NO_SNAPSHOT.
+func TestLastSnapshot(t *testing.T) {
+	tr := transport.NewMemory(time.Millisecond)
+	defer tr.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+	g := map[string][]string{"n0": {"n1"}, "n1": {"n0", "n2"}, "n2": {"n1"}}
+	nodes := make(map[string]*node.Node)
+	srvs := make(map[string]*httptest.Server)
+	for id, nbs := range g {
+		n := node.New(id, nbs, tr, slog.New(slog.DiscardHandler))
+		n.SetGraph(g)
+		n.SetHeartbeat(10*time.Millisecond, 60*time.Millisecond, 40*time.Millisecond)
+		n.SetStepInterval(time.Millisecond)
+		nodes[id] = n
+		srvs[id] = httptest.NewServer(New(n, slog.New(slog.DiscardHandler), transport.NewDelay(tr, slog.New(slog.DiscardHandler))).Handler())
+		defer srvs[id].Close()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			n.Run(ctx)
+		}()
+	}
+	waitUntil := func(what string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for !cond() {
+			if time.Now().After(deadline) {
+				t.Fatalf("timeout waiting for %s", what)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	waitUntil("leader n0 everywhere", func() bool {
+		for _, n := range nodes {
+			if st, err := n.Status(); err != nil || st.Leader != "n0" {
+				return false
+			}
+		}
+		return true
+	})
+
+	run(t, srvs["n0"], []request{{"GET", "/snapshot/last", 404, "NO_SNAPSHOT"}})
+	if code, _, msg := lastSnapshotBody(t, srvs["n2"]); code != 404 || !strings.HasPrefix(msg, "NOT_KEEPER") || !strings.Contains(msg, "n0") {
+		t.Errorf("n2: %d %q, want 404 NOT_KEEPER naming n0", code, msg)
+	}
+
+	if err := nodes["n0"].StartCompute(8); err != nil {
+		t.Fatal(err)
+	}
+	id, err := nodes["n0"].StartNextSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"n0", "n1"} {
+		var ls node.LastSnapshot
+		waitUntil("snapshot on "+k, func() bool {
+			code, got, _ := lastSnapshotBody(t, srvs[k])
+			ls = got
+			return code == 200 && got.ID >= id
+		})
+		if ls.Report.Total != 92 || ls.Epoch != 0 || len(ls.Nodes) != 3 {
+			t.Errorf("%s: %+v, want total 92, epoch 0, 3 nodes", k, ls)
+		}
+		pending, solutions, inChannels := 0, 0, 0
+		for _, p := range ls.Nodes {
+			pending += p.Pending
+			solutions += p.Solutions
+			inChannels += p.InChannels
+		}
+		if pending+inChannels != ls.Report.Remaining || solutions > ls.Report.Solutions ||
+			inChannels != ls.Report.InChannels || ls.Report.Terminated != (ls.Report.Remaining == 0) {
+			t.Errorf("%s: nodes %+v do not add up to report %+v", k, ls.Nodes, ls.Report)
+		}
+	}
+
+	waitUntil("termination", func() bool {
+		st, err := nodes["n0"].Status()
+		return err == nil && st.Terminated
+	})
+	if err := nodes["n0"].StartCompute(8); err != nil {
+		t.Fatal(err)
+	}
+	run(t, srvs["n0"], []request{{"GET", "/snapshot/last", 404, "NO_SNAPSHOT"}})
 }
 
 func TestJoin(t *testing.T) {

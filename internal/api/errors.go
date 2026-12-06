@@ -16,11 +16,8 @@ type errBadRequest struct {
 
 func (e errBadRequest) Error() string { return e.msg }
 
-// Errors of the API itself.
-var (
-	errNotImplemented = errors.New("not implemented yet")
-	errNotFound       = errors.New("no such endpoint")
-)
+// errNotFound is the error of an unknown endpoint.
+var errNotFound = errors.New("no such endpoint")
 
 // errorBody is the JSON shape of every error response:
 //
@@ -64,8 +61,10 @@ func (s *Server) writeErr(w http.ResponseWriter, err error) {
 		status, code, msg = http.StatusBadRequest, "BAD_REQUEST", err.Error()
 	case errors.Is(err, node.ErrJoinTimeout):
 		status, code, msg = http.StatusGatewayTimeout, "JOIN_TIMEOUT", err.Error()
-	case errors.Is(err, errNotImplemented):
-		status, code, msg = http.StatusNotImplemented, "NOT_IMPLEMENTED", err.Error()
+	case errors.Is(err, node.ErrNoSnapshot):
+		status, code, msg = http.StatusNotFound, "NO_SNAPSHOT", err.Error()
+	case errors.Is(err, node.ErrNotKeeper):
+		status, code, msg = http.StatusNotFound, "NOT_KEEPER", err.Error() // names the leader
 	case errors.Is(err, errNotFound):
 		status, code, msg = http.StatusNotFound, "NOT_FOUND", err.Error()
 	default:
