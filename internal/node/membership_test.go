@@ -37,10 +37,11 @@ type cluster struct {
 	nodes  map[string]*Node
 	cancel map[string]context.CancelFunc
 	done   map[string]chan struct{}
-	leader string        // expected leader; "" = the smallest live ID
-	tm     timing        // timing of every node
-	events *eventLog     // termination events of all nodes
-	step   time.Duration // step interval of every node
+	leader string          // expected leader; "" = the smallest live ID
+	tm     timing          // timing of every node
+	events *eventLog       // termination events of all nodes
+	step   time.Duration   // step interval of every node
+	killed map[string]bool // nodes cut off by Kill, not live until Revive
 }
 
 // startCluster runs one node per vertex of g. Every node knows all
@@ -89,6 +90,7 @@ func startClusterWith(t *testing.T, g topology.Graph, tr transport.Transport, me
 		done:   make(map[string]chan struct{}),
 		events: &eventLog{},
 		step:   step,
+		killed: make(map[string]bool),
 	}
 	for id, r := range routes {
 		c.tr.routes[id] = r
@@ -148,14 +150,17 @@ func (c *cluster) stop(id string) {
 	<-c.done[id]
 }
 
-// alive returns the IDs of the nodes that are still running, sorted.
+// alive returns the IDs of the nodes that are still running and not
+// killed, sorted.
 func (c *cluster) alive() []string {
 	var ids []string
 	for id := range c.nodes {
 		select {
 		case <-c.done[id]:
 		default:
-			ids = append(ids, id)
+			if !c.killed[id] {
+				ids = append(ids, id)
+			}
 		}
 	}
 	slices.Sort(ids)
