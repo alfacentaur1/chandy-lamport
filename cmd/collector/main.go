@@ -92,7 +92,7 @@ func run() error {
 	if err != nil {
 		return errors.New("AMQP_URL is not a valid URL") // err would contain the password
 	}
-	log.Info("connecting to RabbitMQ", "url", u.Redacted())
+	log.Info("connecting to RabbitMQ", "lc", 0, "url", u.Redacted()) // before the clock starts
 
 	tr, err := transport.NewRabbit(amqpURL)
 	if err != nil {

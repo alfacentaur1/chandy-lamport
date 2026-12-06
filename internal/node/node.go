@@ -261,6 +261,11 @@ func (n *Node) dispatch(m transport.Msg) {
 	}
 }
 
+// Clock returns the node's Lamport time. Safe to call from any goroutine.
+func (n *Node) Clock() int {
+	return n.clock.Now()
+}
+
 // randomNeighbor returns a random neighbor, or false if there is none.
 func (n *Node) randomNeighbor() (string, bool) {
 	list := n.neighborList()

@@ -63,7 +63,7 @@ func (s *Server) writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, errNotFound):
 		status, code, msg = http.StatusNotFound, "NOT_FOUND", err.Error()
 	default:
-		s.log.Error("API internal error", "err", err)
+		s.log.Error("API internal error", "lc", s.node.Clock(), "err", err)
 	}
 
 	writeJSON(w, status, errorBody{Error: errorDetail{Code: code, Message: msg}})

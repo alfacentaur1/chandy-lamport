@@ -168,7 +168,7 @@ func (s *Server) setDelay(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.delays.SetDelays(send, recv, jitter)
-	s.log.Info("DELAY_SET",
+	s.log.Info("DELAY_SET", "lc", s.node.Clock(),
 		"oldSend", oldSend, "oldRecv", oldRecv, "oldJitter", oldJitter,
 		"send", send, "recv", recv, "jitter", jitter)
 	writeJSON(w, http.StatusOK, s.currentDelays())

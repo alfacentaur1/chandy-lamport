@@ -24,6 +24,7 @@ import (
 type DelayTransport struct {
 	inner Transport
 	log   *slog.Logger
+	now   func() int // node's Lamport time for log lines, nil = 0 (under mu)
 
 	send, recv, jitter atomic.Int64 // time.Duration values
 	//send - delay on send, recv - delay on recv, jitter - random values added to it
@@ -95,6 +96,25 @@ func NewDelay(inner Transport, log *slog.Logger) *DelayTransport {
 	}
 }
 
+// SetClock sets the function that returns the node's Lamport time,
+// logged as lc. Safe to call from any goroutine.
+func (t *DelayTransport) SetClock(now func() int) {
+	t.mu.Lock()
+	t.now = now
+	t.mu.Unlock()
+}
+
+// lc returns the node's Lamport time, 0 if no clock is set.
+func (t *DelayTransport) lc() int {
+	t.mu.Lock()
+	now := t.now
+	t.mu.Unlock()
+	if now == nil {
+		return 0
+	}
+	return now()
+}
+
 // SetDelays sets the send and receive delays and the random jitter
 // added to each of them. Negative values are treated as zero.
 func (t *DelayTransport) SetDelays(send, recv, jitter time.Duration) {
@@ -132,7 +152,7 @@ func (t *DelayTransport) Send(to string, m Msg) error {
 			defer t.wg.Done()
 			t.run(q, func(m Msg) bool {
 				if err := t.inner.Send(to, m); err != nil {
-					t.log.Error("delayed send failed", "to", to, "type", m.Type, "err", err)
+					t.log.Error("delayed send failed", "lc", t.lc(), "to", to, "type", m.Type, "err", err)
 				}
 				return true
 			})
@@ -255,7 +275,7 @@ func (t *DelayTransport) Close() error {
 		dropped += len(q.msgs)
 	}
 	if dropped > 0 {
-		t.log.Warn("delay transport closed, dropped unsent messages", "count", dropped)
+		t.log.Warn("delay transport closed, dropped unsent messages", "lc", t.lc(), "count", dropped)
 	}
 	return t.inner.Close()
 }

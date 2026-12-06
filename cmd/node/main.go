@@ -97,7 +97,7 @@ func run() error {
 		// Do not wrap err: its text contains the URL with the password.
 		return errors.New("AMQP_URL is not a valid URL")
 	}
-	log.Info("connecting to RabbitMQ", "url", u.Redacted())
+	log.Info("connecting to RabbitMQ", "lc", 0, "url", u.Redacted()) // the node and its clock do not exist yet
 
 	rabbit, err := transport.NewRabbit(amqpURL)
 	if err != nil {
@@ -114,6 +114,7 @@ func run() error {
 	defer stop()
 
 	n := node.New(*id, neighbors, tr, log)
+	tr.SetClock(n.Clock)
 	if graph != nil {
 		n.SetGraph(graph) // every node knows the whole graph and all members
 	}
@@ -124,9 +125,9 @@ func run() error {
 	// REST API. POST /kill calls stop, which cancels ctx and ends Run.
 	srv := &http.Server{Addr: addr, Handler: api.New(n, stop, log, tr).Handler()}
 	go func() {
-		log.Info("API listening", "addr", addr)
+		log.Info("API listening", "lc", n.Clock(), "addr", addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Error("API failed", "err", err)
+			log.Error("API failed", "lc", n.Clock(), "err", err)
 			stop()
 		}
 	}()
@@ -134,7 +135,7 @@ func run() error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
-			log.Warn("API shutdown", "err", err)
+			log.Warn("API shutdown", "lc", n.Clock(), "err", err)
 		}
 	}()
 
@@ -143,7 +144,7 @@ func run() error {
 		// to be called from its own goroutine, before Run blocks.
 		go func() {
 			if err := n.StartCompute(*compute); err != nil {
-				log.Warn("compute not started", "err", err)
+				log.Warn("compute not started", "lc", n.Clock(), "err", err)
 			}
 		}()
 	}

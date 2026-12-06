@@ -37,12 +37,12 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 
 		defer func() {
 			if p := recover(); p != nil {
-				s.log.Error("API panic", "method", r.Method, "path", r.URL.Path, "panic", p)
+				s.log.Error("API panic", "lc", s.node.Clock(), "method", r.Method, "path", r.URL.Path, "panic", p)
 				if !rec.wrote { // otherwise the response is already half sent
 					s.writeErr(rec, fmt.Errorf("panic: %v", p))
 				}
 			}
-			s.log.Info("API request", "method", r.Method, "path", r.URL.RequestURI(),
+			s.log.Info("API request", "lc", s.node.Clock(), "method", r.Method, "path", r.URL.RequestURI(),
 				"status", rec.status, "duration", time.Since(start))
 		}()
 
