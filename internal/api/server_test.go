@@ -109,12 +109,16 @@ func TestStatus(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status code = %d, want 200", resp.StatusCode)
 	}
-	var st node.Status
+	var st map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
 		t.Fatal(err)
 	}
-	if st.ID != "A" {
-		t.Errorf("ID = %q, want A", st.ID)
+	if st["id"] != "A" {
+		t.Errorf("id = %v, want A", st["id"])
+	}
+	// No computation has ended yet.
+	if st["terminated"] != false || st["totalSolutions"] != float64(0) {
+		t.Errorf("terminated = %v, totalSolutions = %v, want false and 0", st["terminated"], st["totalSolutions"])
 	}
 }
 
@@ -137,6 +141,7 @@ func TestSnapshot(t *testing.T) {
 		{"POST", "/snapshot?id=1", 202, ""},
 		// B never answers with MARK, so snapshot 1 keeps running.
 		{"POST", "/snapshot?id=2", 409, "SNAPSHOT_RUNNING"},
+		{"POST", "/snapshot", 409, "SNAPSHOT_RUNNING"},
 	})
 }
 
@@ -156,6 +161,27 @@ func TestSnapshotOld(t *testing.T) {
 	run(t, srv, []request{
 		{"POST", "/snapshot?id=1", 202, ""},
 		{"POST", "/snapshot?id=1", 409, "SNAPSHOT_OLD"},
+	})
+
+	// Without id the node takes the next free ID.
+	for _, want := range []int{2, 3} {
+		resp, err := srv.Client().Post(srv.URL+"/snapshot", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Started  bool `json:"started"`
+			Snapshot int  `json:"snapshot"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusAccepted || !body.Started || body.Snapshot != want {
+			t.Errorf("POST /snapshot = %d %+v (%v), want 202 snapshot %d", resp.StatusCode, body, err, want)
+		}
+	}
+	run(t, srv, []request{
+		{"POST", "/snapshot?id=3", 409, "SNAPSHOT_OLD"},
+		{"POST", "/snapshot?id=", 400, "BAD_REQUEST"},
 	})
 }
 
@@ -215,6 +241,7 @@ func TestNodeStopped(t *testing.T) {
 		{"GET", "/status", 503, "NODE_STOPPED"},
 		{"POST", "/compute?n=8", 503, "NODE_STOPPED"},
 		{"POST", "/snapshot?id=1", 503, "NODE_STOPPED"},
+		{"POST", "/snapshot", 503, "NODE_STOPPED"},
 	})
 }
 

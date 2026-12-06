@@ -69,7 +69,7 @@ func TestJoin(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.waitBoards(t, id, 0)
-			c.finishCompute(t, 0)
+			c.finishCompute(t)
 			c.checkEpoch(t, 0)
 		})
 	}
@@ -88,7 +88,7 @@ func TestJoinDuringCompute(t *testing.T) {
 	c.join("n5", "n3")
 	c.waitRepaired(t, "join")
 	c.waitBoards(t, "n5", 0)
-	c.finishCompute(t, 0)
+	c.finishCompute(t)
 	c.checkEpoch(t, 0)
 }
 
@@ -103,8 +103,8 @@ func TestRestartWithJoin(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.waitWork(t, []string{"n3"})
-	c.takeSnapshot(t, 1)
-	c.waitComplete(t, 1)
+	id, _ := c.takeSnapshot(t)
+	c.waitComplete(t, id)
 
 	c.stop("n3")
 	c.waitRepaired(t, "repair after n3")
@@ -120,7 +120,7 @@ func TestRestartWithJoin(t *testing.T) {
 	c.waitRepaired(t, "n3 joined again")
 	c.checkEpoch(t, epoch)
 	waitFor(t, "answer to a WORK_REQUEST of n3", func() bool { return answers() > before }, c)
-	c.finishCompute(t, 1)
+	c.finishCompute(t)
 }
 
 // A node with a smaller ID than the leader joins: the leader does not

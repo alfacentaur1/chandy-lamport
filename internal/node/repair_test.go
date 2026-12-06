@@ -74,13 +74,11 @@ func (c *cluster) waitRepaired(t *testing.T, what string) {
 	}
 }
 
-// snapshot runs snapshot id from node from and checks that the collector
+// snapshot runs a snapshot from node from and checks that the collector
 // gets a result from every live node.
-func (c *cluster) snapshot(t *testing.T, from string, id int) {
+func (c *cluster) snapshot(t *testing.T, from string) {
 	t.Helper()
-	if err := c.nodes[from].StartSnapshot(id); err != nil {
-		t.Fatalf("StartSnapshot(%d): %v", id, err)
-	}
+	id := startNext(t, c.nodes[from])
 	results, err := collector.Collect(c.inbox, id, 5*time.Second)
 	if err != nil {
 		t.Fatalf("snapshot %d: %v", id, err)
@@ -115,7 +113,7 @@ func TestRepair(t *testing.T) {
 				c.stop(id)
 			}
 			c.waitRepaired(t, "repair")
-			c.snapshot(t, c.alive()[0], 1)
+			c.snapshot(t, c.alive()[0])
 		})
 	}
 }
@@ -180,5 +178,5 @@ func TestRepairSnapshotAborted(t *testing.T) {
 		return true
 	}, c)
 	c.waitRepaired(t, "repair")
-	c.snapshot(t, "n0", 2)
+	c.snapshot(t, "n0")
 }

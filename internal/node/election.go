@@ -86,6 +86,9 @@ func (n *Node) becomeCoordinator() {
 			n.send(id, transport.Msg{Type: transport.TypeCoordinator})
 		}
 	}
+	// The old leader may have died right after it detected termination.
+	n.clearReports()
+	n.checkTermination()
 }
 
 // electionTick checks the election timeouts. Called on every heartbeat tick.

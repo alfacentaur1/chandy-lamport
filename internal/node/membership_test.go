@@ -37,8 +37,9 @@ type cluster struct {
 	nodes  map[string]*Node
 	cancel map[string]context.CancelFunc
 	done   map[string]chan struct{}
-	leader string // expected leader; "" = the smallest live ID
-	tm     timing // timing of every node
+	leader string    // expected leader; "" = the smallest live ID
+	tm     timing    // timing of every node
+	events *eventLog // termination events of all nodes
 }
 
 // startCluster runs one node per vertex of g. Every node knows all
@@ -76,6 +77,7 @@ func startClusterOn(t *testing.T, g topology.Graph, tr transport.Transport, mem 
 		nodes:  make(map[string]*Node),
 		cancel: make(map[string]context.CancelFunc),
 		done:   make(map[string]chan struct{}),
+		events: &eventLog{},
 	}
 	inbox, err := mem.Consume(transport.CollectorID)
 	if err != nil {
@@ -98,7 +100,7 @@ func startClusterOn(t *testing.T, g topology.Graph, tr transport.Transport, mem 
 // start runs a new node with the given ID. Used at start and to
 // restart a stopped node, which comes back with a fresh state.
 func (c *cluster) start(id string) {
-	n := New(id, c.g[id], c.tr, slog.New(slog.DiscardHandler))
+	n := New(id, c.g[id], c.tr, c.events.logger(id))
 	n.SetGraph(c.g)
 	c.launch(n)
 }
@@ -106,7 +108,7 @@ func (c *cluster) start(id string) {
 // join runs a new node with the given ID that joins through via, like
 // node -join via. It replaces a stopped node with the same ID.
 func (c *cluster) join(id, via string) {
-	n := New(id, nil, c.tr, slog.New(slog.DiscardHandler))
+	n := New(id, nil, c.tr, c.events.logger(id))
 	n.SetJoin(via)
 	c.launch(n)
 }
@@ -190,10 +192,16 @@ func (c *cluster) describe() string {
 	return b.String()
 }
 
-// waitFor polls cond until it is true or the timeout expires.
+// waitFor polls cond until it is true or 5 s pass.
 func waitFor(t *testing.T, what string, cond func() bool, c *cluster) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	waitForIn(t, what, 5*time.Second, cond, c)
+}
+
+// waitForIn polls cond until it is true or the timeout expires.
+func waitForIn(t *testing.T, what string, timeout time.Duration, cond func() bool, c *cluster) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timeout waiting for %s; state:\n%s", what, c.describe())

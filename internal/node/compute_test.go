@@ -70,8 +70,8 @@ func TestDistributedCompute(t *testing.T) {
 		t.Fatalf("StartCompute: %v", err)
 	}
 
-	// There is no termination detection yet (it will come from the
-	// snapshot), so poll: the computation is done when every created
+	// Termination detection runs on the 1 s heartbeat here, too slow
+	// for this test, so poll: the computation is done when every created
 	// board has been processed (+1 for the empty root board). The
 	// counters are read node by node, not at one instant, so require
 	// the same result twice in a row.

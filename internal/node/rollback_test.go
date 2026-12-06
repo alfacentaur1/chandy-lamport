@@ -23,14 +23,12 @@ func (c *cluster) waitWork(t *testing.T, ids []string) {
 	}, c)
 }
 
-// takeSnapshot runs snapshot id from the leader and returns the
-// collector's report. Every snapshot must count all 92 solutions.
-func (c *cluster) takeSnapshot(t *testing.T, id int) collector.Report {
+// takeSnapshot runs a snapshot from the leader and returns its ID and
+// the collector's report. Every snapshot must count all 92 solutions.
+func (c *cluster) takeSnapshot(t *testing.T) (int, collector.Report) {
 	t.Helper()
 	alive := c.alive()
-	if err := c.nodes[alive[0]].StartSnapshot(id); err != nil {
-		t.Fatalf("StartSnapshot(%d): %v", id, err)
-	}
+	id := startNext(t, c.nodes[alive[0]])
 	results, err := collector.Collect(c.inbox, id, 5*time.Second)
 	if err != nil {
 		t.Fatalf("snapshot %d: %v", id, err)
@@ -42,18 +40,18 @@ func (c *cluster) takeSnapshot(t *testing.T, id int) collector.Report {
 	if rep.Nodes != len(alive) {
 		t.Errorf("snapshot %d: %d results, want %d live nodes", id, rep.Nodes, len(alive))
 	}
-	return rep
+	return id, rep
 }
 
 // waitComplete waits until the leader and its successor keep snapshot
-// id as the last complete one.
+// id, or a newer one (automatic), as the last complete one.
 func (c *cluster) waitComplete(t *testing.T, id int) {
 	t.Helper()
 	keepers := c.alive()[:2]
 	waitFor(t, fmt.Sprintf("snapshot %d complete on %v", id, keepers), func() bool {
 		for _, k := range keepers {
 			st, err := c.nodes[k].Status()
-			if err != nil || st.LastCompleteSnapshotID != id {
+			if err != nil || st.LastCompleteSnapshotID < id {
 				return false
 			}
 		}
@@ -92,13 +90,12 @@ func runRollback(t *testing.T, g topology.Graph, kills [][]string, snapshots boo
 		t.Fatalf("StartCompute: %v", err)
 	}
 
-	snapID, epoch := 0, 0
+	epoch := 0
 	for _, group := range kills {
 		c.waitWork(t, group)
 		if snapshots {
-			snapID++
-			c.takeSnapshot(t, snapID)
-			c.waitComplete(t, snapID)
+			id, _ := c.takeSnapshot(t)
+			c.waitComplete(t, id)
 		}
 		for _, id := range group {
 			c.stop(id)
@@ -107,19 +104,17 @@ func runRollback(t *testing.T, g topology.Graph, kills [][]string, snapshots boo
 		epoch = c.waitRollback(t, epoch)
 	}
 
-	c.finishCompute(t, snapID)
+	c.finishCompute(t)
 }
 
-// finishCompute takes snapshots, with IDs after lastID, until one shows
-// the end of the computation. Every snapshot must count 92 solutions,
-// and so must the live nodes at the end.
-func (c *cluster) finishCompute(t *testing.T, lastID int) {
+// finishCompute takes snapshots until one shows the end of the
+// computation. Every snapshot must count 92 solutions, and so must the
+// live nodes at the end.
+func (c *cluster) finishCompute(t *testing.T) {
 	t.Helper()
-	snapID := lastID
 	deadline := time.Now().Add(60 * time.Second)
 	for {
-		snapID++
-		rep := c.takeSnapshot(t, snapID)
+		snapID, rep := c.takeSnapshot(t)
 		if rep.Terminated {
 			if rep.Solutions != 92 {
 				t.Errorf("terminated snapshot %d: Solutions = %d, want 92", snapID, rep.Solutions)
@@ -190,10 +185,8 @@ func TestSnapshotCompleteAtDelayLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for id := 1; id <= 3; id++ {
-		if err := c.nodes["n6"].StartSnapshot(id); err != nil {
-			t.Fatalf("StartSnapshot(%d): %v", id, err)
-		}
+	for range 3 {
+		id := startNext(t, c.nodes["n6"])
 		if _, err := collector.Collect(c.inbox, id, 5*time.Second); err != nil {
 			t.Fatalf("snapshot %d: %v", id, err)
 		}

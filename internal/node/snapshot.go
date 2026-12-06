@@ -63,7 +63,8 @@ func (n *Node) sendMarks() {
 }
 
 // startSnapshot starts snapshot id with this node as the initiator.
-func (n *Node) startSnapshot(id int) error {
+// auto marks a snapshot started by termination detection.
+func (n *Node) startSnapshot(id int, auto bool) error {
 	if n.snapshotActive() {
 		n.log.Warn("SNAPSHOT_START refused, snapshot running", "lc", n.clock.Now(), "snapshot", n.snap.id)
 		return ErrSnapshotRunning
@@ -72,7 +73,7 @@ func (n *Node) startSnapshot(id int) error {
 		n.log.Warn("SNAPSHOT_START refused, old ID", "lc", n.clock.Now(), "snapshot", id, "last", n.lastSnapID)
 		return ErrSnapshotOld
 	}
-	n.log.Info("SNAPSHOT_START", "lc", n.clock.Tick(), "snapshot", id)
+	n.log.Info("SNAPSHOT_START", "lc", n.clock.Tick(), "snapshot", id, "auto", auto)
 	n.beginSnapshot(id, "")
 	n.checkDone()
 	return nil
@@ -82,10 +83,24 @@ func (n *Node) startSnapshot(id int) error {
 // other goroutines. It returns ErrStopped if the node has stopped.
 func (n *Node) StartSnapshot(id int) error {
 	var err error
-	if !n.Do(func() { err = n.startSnapshot(id) }) {
+	if !n.Do(func() { err = n.startSnapshot(id, false) }) {
 		return ErrStopped
 	}
 	return err
+}
+
+// StartNextSnapshot starts a snapshot with nextSnapshotID and returns
+// that ID. Safe to call from other goroutines.
+func (n *Node) StartNextSnapshot() (int, error) {
+	var id int
+	var err error
+	if !n.Do(func() {
+		id = n.nextSnapshotID()
+		err = n.startSnapshot(id, false)
+	}) {
+		return 0, ErrStopped
+	}
+	return id, err
 }
 
 // onMark handles a received MARK.

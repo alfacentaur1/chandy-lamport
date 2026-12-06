@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -28,6 +29,9 @@ type countingTransport struct {
 	boardsTo     map[string]int    // node -> boards sent to it in TASKs
 	tasksTo      map[string]int    // node -> TASKs sent to it, also empty ones
 	nodeDowns    int               // NODE_DOWN messages, i.e. failures detected
+	byType       map[transport.MsgType]int
+	requestTimes map[string][]time.Time                // node -> when it sent each WORK_REQUEST
+	drop         func(to string, m transport.Msg) bool // if set and true, m is not sent
 }
 
 func newCountingTransport(tr transport.Transport) *countingTransport {
@@ -40,13 +44,20 @@ func newCountingTransport(tr transport.Transport) *countingTransport {
 		coordinators: make(map[string]int),
 		boardsTo:     make(map[string]int),
 		tasksTo:      make(map[string]int),
+		byType:       make(map[transport.MsgType]int),
+		requestTimes: make(map[string][]time.Time),
 	}
 }
 
 // Send counts m and passes it on.
 func (c *countingTransport) Send(to string, m transport.Msg) error {
 	c.mu.Lock()
+	if c.drop != nil && c.drop(to, m) {
+		c.mu.Unlock()
+		return nil // lost on the way
+	}
 	c.sent++
+	c.byType[m.Type]++
 	switch m.Type {
 	case transport.TypeMark:
 		c.marks[m.SnapshotID]++
@@ -61,6 +72,7 @@ func (c *countingTransport) Send(to string, m transport.Msg) error {
 	case transport.TypeWorkRequest:
 		c.workRequests++
 		c.requestsTo[[2]string{m.From, to}]++
+		c.requestTimes[m.From] = append(c.requestTimes[m.From], time.Now())
 	case transport.TypeCoordinator:
 		c.coordinators[m.From]++
 	case transport.TypeNodeDown:
@@ -164,11 +176,10 @@ func runTopology(t *testing.T, g topology.Graph, starter string, seed uint64) {
 	wantMarks := 2 * topology.Edges(g)
 	deadline := time.Now().Add(60 * time.Second)
 	id, mid := 0, 0
+	var ids []int // snapshots taken by the test
 	for {
-		id++
-		if err := first.StartSnapshot(id); err != nil {
-			t.Fatalf("StartSnapshot(%d): %v", id, err)
-		}
+		id = startNext(t, first)
+		ids = append(ids, id)
 		if single {
 			// Without neighbors the snapshot must finish inside StartSnapshot.
 			st, err := first.Status()
@@ -218,7 +229,7 @@ func runTopology(t *testing.T, g topology.Graph, starter string, seed uint64) {
 
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	for sid := 1; sid <= id; sid++ {
+	for _, sid := range ids {
 		for _, nid := range topology.IDs(g) {
 			if c := tr.results[sid][nid]; c != 1 {
 				t.Errorf("snapshot %d: node %s sent %d results, want 1", sid, nid, c)
@@ -229,5 +240,23 @@ func runTopology(t *testing.T, g topology.Graph, starter string, seed uint64) {
 		t.Errorf("single node sent %d WORK_REQUESTs, want 0", tr.workRequests)
 	}
 	t.Logf("%s: %d snapshots (%d during the computation), %d MARKs each",
-		t.Name(), id, mid, wantMarks)
+		t.Name(), len(ids), mid, wantMarks)
+}
+
+// startNext starts a snapshot from n with the next free ID and returns
+// the ID. An automatic snapshot (termination detection) may be running
+// on n: then it tries again.
+func startNext(t *testing.T, n *Node) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		id, err := n.StartNextSnapshot()
+		if err == nil {
+			return id
+		}
+		if !errors.Is(err, ErrSnapshotRunning) || time.Now().After(deadline) {
+			t.Fatalf("StartNextSnapshot: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }

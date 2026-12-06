@@ -31,6 +31,9 @@ func (n *Node) startCompute(size int) error {
 	}
 	n.computeN = size
 	n.log.Info("COMPUTE_START", "lc", n.clock.Tick(), "n", size)
+	if n.term.terminated {
+		n.resume("node", n.ID)
+	}
 	return nil
 }
 
@@ -53,8 +56,8 @@ func (n *Node) step() {
 		n.processTask()
 		return
 	}
-	if n.waitingForWork {
-		return
+	if n.waitingForWork || !n.canRequestWork() {
+		return // terminated
 	}
 
 	to, ok := n.randomNeighbor() // if node has neighbor
@@ -117,6 +120,9 @@ func (n *Node) onTask(m transport.Msg) {
 	if n.leaving {
 		n.forwardTask(m)
 		return
+	}
+	if len(m.Boards) > 0 && n.term.terminated {
+		n.resume("from", m.From) // boards of a new computation
 	}
 	n.app.Solutions += m.Solutions
 	if len(m.Boards) == 0 {

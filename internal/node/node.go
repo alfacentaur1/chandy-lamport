@@ -60,6 +60,8 @@ type Node struct {
 	leaveRetry time.Time  // leaving: when to send LEAVE (again)
 	leaveSent  bool       // leaving: LEAVE was sent at least once
 	exit       bool       // Run returns after the current event
+
+	term termination // termination detection and work request backoff (termination.go)
 }
 
 // New creates a node with the given ID and neighbors. It does not

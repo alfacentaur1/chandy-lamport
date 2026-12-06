@@ -165,6 +165,7 @@ func (n *Node) heartbeatTick() {
 	n.joinTick(now)
 	n.electionTick(now)
 	n.dropOldPartials()
+	n.terminationTick(now)
 
 	if len(n.mem.members) == 1 {
 		return // alone: leader of itself, nobody to talk to
@@ -177,7 +178,8 @@ func (n *Node) heartbeatTick() {
 		return // election running, nobody to send a heartbeat to
 	} // no leader
 
-	n.send(n.mem.leader, transport.Msg{Type: transport.TypeHeartbeat, Neighbors: n.neighborList()}) // send heartbeat to leader + neighbors
+	n.send(n.mem.leader, transport.Msg{Type: transport.TypeHeartbeat, Neighbors: n.neighborList(),
+		Pending: len(n.app.Pending), Processed: n.app.Processed}) // neighbors and work counters for the leader
 
 	if time.Since(n.mem.lastAck) > n.mem.failureTimeout { // no ack from leader, leader down
 		n.onLeaderDown()
@@ -210,6 +212,7 @@ func (n *Node) checkMembers() {
 func (n *Node) removeMember(id string, failed bool) {
 	delete(n.mem.members, id)
 	delete(n.mem.lastSeen, id)
+	delete(n.term.reports, id)
 	event := "NODE_LEFT"
 	if failed {
 		n.mem.down[id] = true
@@ -246,6 +249,7 @@ func (n *Node) onHeartbeat(m transport.Msg) {
 		n.log.Info("NODE_UP", "lc", n.clock.Now(), "node", m.From, "members", n.memberList())
 	}
 	n.mem.lastSeen[m.From] = time.Now()
+	n.noteReport(m)
 
 	// The heartbeat may be older than our last repair: drop dead nodes.
 	var nbs []string
@@ -262,6 +266,9 @@ func (n *Node) onHeartbeat(m transport.Msg) {
 		Order:   slices.Clone(n.mem.order),
 		Down:    sortedKeys(n.mem.down),
 		Graph:   copyGraph(n.mem.graph),
+
+		Terminated: n.term.terminated,
+		Solutions:  n.term.total,
 	})
 }
 
@@ -291,6 +298,7 @@ func (n *Node) onHeartbeatAck(m transport.Msg) {
 		n.mem.leader = m.From
 		n.log.Info("LEADER_CHANGED", "lc", n.clock.Now(), "leader", m.From)
 	}
+	n.onTerminationAck(m)
 }
 
 // onNodeDown handles the leader's message that a node is dead.

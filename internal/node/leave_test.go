@@ -58,7 +58,7 @@ func TestLeave(t *testing.T) {
 			c.leave(t, tc.node)
 			c.waitRepaired(t, "leave") // connected graph, new leader if needed
 			c.checkEpoch(t, 0)
-			c.finishCompute(t, 0)
+			c.finishCompute(t)
 			c.checkEpoch(t, 0) // no rollback at all
 		})
 	}
@@ -74,8 +74,8 @@ func TestFailureAfterLeave(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.waitWork(t, []string{"n2", "n4"})
-	c.takeSnapshot(t, 1)
-	c.waitComplete(t, 1)
+	id, _ := c.takeSnapshot(t)
+	c.waitComplete(t, id)
 
 	c.leave(t, "n2")
 	c.waitRepaired(t, "leave n2")
@@ -84,7 +84,7 @@ func TestFailureAfterLeave(t *testing.T) {
 	c.stop("n4")
 	c.waitRepaired(t, "repair after n4")
 	c.waitRollback(t, 0)
-	c.finishCompute(t, 1)
+	c.finishCompute(t)
 }
 
 // A node leaves while it runs a snapshot: the snapshot is aborted and
@@ -100,7 +100,7 @@ func TestLeaveDuringSnapshot(t *testing.T) {
 	n := c.nodes["n3"]
 	var err error
 	n.Do(func() {
-		if err = n.startSnapshot(1); err == nil {
+		if err = n.startSnapshot(1, false); err == nil {
 			err = n.startLeave()
 		}
 	})
@@ -120,7 +120,7 @@ func TestLeaveDuringSnapshot(t *testing.T) {
 		return true
 	}, c)
 
-	c.takeSnapshot(t, 2)
-	c.waitComplete(t, 2)
-	c.finishCompute(t, 2)
+	id, _ := c.takeSnapshot(t)
+	c.waitComplete(t, id)
+	c.finishCompute(t)
 }

@@ -16,8 +16,8 @@ const (
 	TypeSnapshotResult MsgType = "SNAPSHOT_RESULT" // node's part of a snapshot, sent to the collector
 
 	// Membership: sent directly to node IDs, not along graph edges.
-	TypeHeartbeat    MsgType = "HEARTBEAT"     // node -> leader, carries the node's neighbors
-	TypeHeartbeatAck MsgType = "HEARTBEAT_ACK" // leader -> node, carries the live members and the graph
+	TypeHeartbeat    MsgType = "HEARTBEAT"     // node -> leader, carries the node's neighbors and work counters
+	TypeHeartbeatAck MsgType = "HEARTBEAT_ACK" // leader -> node, carries the live members, the graph and termination
 	TypeNodeDown     MsgType = "NODE_DOWN"     // leader -> all, Node is the dead node
 
 	// Bully election, also sent directly to node IDs. Nodes are ranked
@@ -60,7 +60,10 @@ type Msg struct {
 	Node       string              `json:"node,omitempty"`       // NODE_DOWN, NODE_LEFT, CONNECT, LEAVE: that node; JOIN: via; JOIN_REDIRECT: the leader
 	Down       []string            `json:"down,omitempty"`       // HEARTBEAT_ACK: nodes the leader declared dead
 	Graph      map[string][]string `json:"graph,omitempty"`      // HEARTBEAT_ACK, JOIN_ACK: leader's copy of the graph
-	Solutions  int                 `json:"solutions,omitempty"`  // ROLLBACK: solutions of dead nodes; TASK: solutions of a leaving node
+	Solutions  int                 `json:"solutions,omitempty"`  // ROLLBACK: solutions of dead nodes; TASK: solutions of a leaving node; HEARTBEAT_ACK: total after termination
+	Pending    int                 `json:"pending,omitempty"`    // HEARTBEAT: boards waiting at the sender
+	Processed  int                 `json:"processed,omitempty"`  // HEARTBEAT: boards the sender has processed
+	Terminated bool                `json:"terminated,omitempty"` // HEARTBEAT_ACK: the leader detected termination
 }
 
 // SnapshotResult is one node's part of a global snapshot: its saved

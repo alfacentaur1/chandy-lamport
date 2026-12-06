@@ -54,12 +54,10 @@ func TestSnapshotsWithDelays(t *testing.T) {
 
 	deadline := time.Now().Add(90 * time.Second)
 	withChannels := 0
-	id := 0
+	id, count := 0, 0
 	for {
-		id++
-		if err := first.StartSnapshot(id); err != nil {
-			t.Fatalf("StartSnapshot(%d): %v", id, err)
-		}
+		id = startNext(t, first)
+		count++
 		results, err := collector.Collect(inbox, id, 20*time.Second)
 		if err != nil {
 			t.Fatalf("snapshot %d: %v", id, err)
@@ -83,7 +81,7 @@ func TestSnapshotsWithDelays(t *testing.T) {
 	}
 
 	if withChannels == 0 {
-		t.Errorf("none of %d snapshots caught boards in channels", id)
+		t.Errorf("none of %d snapshots caught boards in channels", count)
 	}
-	t.Logf("%d snapshots, %d with boards in channels", id, withChannels)
+	t.Logf("%d snapshots, %d with boards in channels", count, withChannels)
 }

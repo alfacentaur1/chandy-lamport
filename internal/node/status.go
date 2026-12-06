@@ -28,6 +28,9 @@ type Status struct {
 	Leaving bool     `json:"leaving"` // POST /leave received, the node ends soon
 	Joining bool     `json:"joining"` // JOIN sent, no JOIN_ACK yet
 	Order   []string `json:"order"`   // succession order: who becomes leader after whom
+
+	Terminated     bool `json:"terminated"`     // the computation has ended (detected by the leader)
+	TotalSolutions int  `json:"totalSolutions"` // all solutions of the ended computation, 0 before
 }
 
 // Status returns the node's current state. It reads the state inside
@@ -65,6 +68,9 @@ func (n *Node) Status() (Status, error) {
 			Leaving: n.leaving,
 			Joining: n.joining != nil,
 			Order:   n.succession(),
+
+			Terminated:     n.term.terminated,
+			TotalSolutions: n.term.total,
 		}
 	})
 	if !ok {

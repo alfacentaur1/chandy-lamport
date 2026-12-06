@@ -109,19 +109,22 @@ func (s *Server) compute(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"started": true, "n": size})
 }
 
-// snapshot starts a Chandy-Lamport snapshot with this node as the initiator.
+// snapshot starts a Chandy-Lamport snapshot with this node as the
+// initiator. Without id the node picks the next free ID.
 //
+//	POST /snapshot
 //	POST /snapshot?id=3
-//
-// The id parameter is temporary; later the ID will come from the
-// node's Lamport clock.
 func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
-	id, err := intParam(r, "id")
-	if err != nil {
-		s.writeErr(w, err)
-		return
+	var id int
+	var err error
+	if r.URL.Query().Has("id") {
+		if id, err = intParam(r, "id"); err == nil {
+			err = s.node.StartSnapshot(id)
+		}
+	} else {
+		id, err = s.node.StartNextSnapshot()
 	}
-	if err := s.node.StartSnapshot(id); err != nil {
+	if err != nil {
 		s.writeErr(w, err)
 		return
 	}

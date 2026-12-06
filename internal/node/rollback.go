@@ -114,6 +114,7 @@ func (n *Node) onSnapshotResult(m transport.Msg) {
 	}
 	n.log.Info("SNAPSHOT_COMPLETE", "lc", n.clock.Now(), "snapshot", m.SnapshotID,
 		"nodes", len(p.parts), "epoch", n.epoch)
+	n.checkTermination()
 }
 
 // partialTimeoutFactor × failureTimeout is how long a keeper waits for
@@ -241,6 +242,7 @@ func (n *Node) onRollback(m transport.Msg) {
 	n.epochMembers = m.Members
 	n.needRollback = false
 	n.partials = make(map[int]*partialSnapshot) // results of the old epoch
+	n.clearReports()                            // counters changed, wait for fresh reports
 	if n.snapshotActive() {
 		n.abortSnapshot("rollback")
 	}
