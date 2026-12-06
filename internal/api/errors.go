@@ -56,6 +56,12 @@ func (s *Server) writeErr(w http.ResponseWriter, err error) {
 		status, code, msg = http.StatusConflict, "ALREADY_MEMBER", err.Error()
 	case errors.Is(err, node.ErrLeaving):
 		status, code, msg = http.StatusConflict, "LEAVING", err.Error()
+	case errors.Is(err, node.ErrKilled):
+		status, code, msg = http.StatusConflict, "KILLED", err.Error()
+	case errors.Is(err, node.ErrNotKilled):
+		status, code, msg = http.StatusConflict, "NOT_KILLED", err.Error()
+	case errors.Is(err, node.ErrNoVia):
+		status, code, msg = http.StatusBadRequest, "BAD_REQUEST", err.Error()
 	case errors.Is(err, node.ErrJoinTimeout):
 		status, code, msg = http.StatusGatewayTimeout, "JOIN_TIMEOUT", err.Error()
 	case errors.Is(err, errNotImplemented):

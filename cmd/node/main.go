@@ -122,8 +122,9 @@ func run() error {
 		n.SetJoin(*joinVia) // the leader sends the members and neighbors
 	}
 
-	// REST API. POST /kill calls stop, which cancels ctx and ends Run.
-	srv := &http.Server{Addr: addr, Handler: api.New(n, stop, log, tr).Handler()}
+	// REST API. POST /kill only cuts the node off (POST /revive brings it
+	// back); the process ends on Ctrl+C or SIGTERM.
+	srv := &http.Server{Addr: addr, Handler: api.New(n, log, tr).Handler()}
 	go func() {
 		log.Info("API listening", "lc", n.Clock(), "addr", addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

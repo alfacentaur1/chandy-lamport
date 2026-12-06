@@ -19,8 +19,7 @@ import (
 type testEnv struct {
 	srv      *httptest.Server
 	api      *Server
-	killed   chan struct{} // closed when the API calls stop (POST /kill)
-	stopNode func()        // stops the node's event loop and waits for it
+	stopNode func() // stops the node's event loop and waits for it
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -40,8 +39,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		<-runDone
 	}
 
-	killed := make(chan struct{})
-	s := New(n, func() { close(killed) }, slog.New(slog.DiscardHandler), tr)
+	s := New(n, slog.New(slog.DiscardHandler), tr)
 	srv := httptest.NewServer(s.Handler())
 
 	t.Cleanup(func() {
@@ -49,7 +47,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		stopNode()
 		tr.Close()
 	})
-	return &testEnv{srv: srv, api: s, killed: killed, stopNode: stopNode}
+	return &testEnv{srv: srv, api: s, stopNode: stopNode}
 }
 
 // call sends a request and returns the status code and, for error
@@ -159,7 +157,7 @@ func TestComputeRefusedWhileRunning(t *testing.T) {
 	}
 	n0 := start("n0", time.Millisecond)
 	n1 := start("n1", time.Hour) // never steps: never asks for work, stays idle
-	srv := httptest.NewServer(New(n1, func() {}, slog.New(slog.DiscardHandler),
+	srv := httptest.NewServer(New(n1, slog.New(slog.DiscardHandler),
 		transport.NewDelay(tr, slog.New(slog.DiscardHandler))).Handler())
 	defer srv.Close()
 
@@ -213,7 +211,7 @@ func TestSnapshotOld(t *testing.T) {
 	go n.Run(ctx)
 
 	delays := transport.NewDelay(tr, slog.New(slog.DiscardHandler))
-	srv := httptest.NewServer(New(n, func() {}, slog.New(slog.DiscardHandler), delays).Handler())
+	srv := httptest.NewServer(New(n, slog.New(slog.DiscardHandler), delays).Handler())
 	defer srv.Close()
 
 	run(t, srv, []request{
@@ -267,7 +265,7 @@ func TestJoinTimeout(t *testing.T) {
 	defer cancel()
 	go n.Run(ctx)
 
-	s := New(n, func() {}, slog.New(slog.DiscardHandler), transport.NewDelay(tr, slog.New(slog.DiscardHandler)))
+	s := New(n, slog.New(slog.DiscardHandler), transport.NewDelay(tr, slog.New(slog.DiscardHandler)))
 	s.joinTimeout = 50 * time.Millisecond
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
@@ -303,15 +301,96 @@ func TestNodeStopped(t *testing.T) {
 	})
 }
 
-func TestKill(t *testing.T) {
+// POST /kill cuts the node off, but the API keeps answering; the node
+// refuses work until POST /revive.
+func TestKillRevive(t *testing.T) {
 	env := newTestEnv(t)
-	run(t, env.srv, []request{{"POST", "/kill", 200, ""}})
-
-	select {
-	case <-env.killed:
-	case <-time.After(2 * time.Second):
-		t.Error("kill did not call stop")
+	run(t, env.srv, []request{
+		{"POST", "/revive", 409, "NOT_KILLED"},
+		{"POST", "/kill", 200, ""},
+		{"POST", "/kill", 409, "KILLED"},
+		{"GET", "/status", 200, ""},
+		{"POST", "/compute?n=8", 409, "KILLED"},
+		{"POST", "/snapshot", 409, "KILLED"},
+		{"POST", "/snapshot?id=5", 409, "KILLED"},
+		{"POST", "/join?via=C", 409, "KILLED"},
+		{"POST", "/leave", 409, "KILLED"},
+	})
+	if st := getStatus(t, env.srv); !st.Killed {
+		t.Error("status: killed = false after POST /kill")
 	}
+
+	// Without via: A was its own leader, so its first former neighbor.
+	if got := postRevive(t, env.srv, "/revive"); got != "B" {
+		t.Errorf("revive via %q, want B", got)
+	}
+	st := getStatus(t, env.srv)
+	if st.Killed || !st.Joining || len(st.Members) != 1 || len(st.Neighbors) != 0 {
+		t.Errorf("after revive: killed %v, joining %v, members %v, neighbors %v, want joining alone",
+			st.Killed, st.Joining, st.Members, st.Neighbors)
+	}
+	run(t, env.srv, []request{
+		{"POST", "/revive", 409, "NOT_KILLED"},
+		{"POST", "/kill", 200, ""},
+	})
+	if got := postRevive(t, env.srv, "/revive?via=C"); got != "C" {
+		t.Errorf("revive via %q, want C", got)
+	}
+}
+
+// A killed node that knows no other node needs via.
+func TestReviveNoVia(t *testing.T) {
+	tr := transport.NewMemory(0)
+	defer tr.Close()
+	n := node.New("A", nil, tr, slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go n.Run(ctx)
+	srv := httptest.NewServer(New(n, slog.New(slog.DiscardHandler), transport.NewDelay(tr, slog.New(slog.DiscardHandler))).Handler())
+	defer srv.Close()
+
+	run(t, srv, []request{
+		{"POST", "/kill", 200, ""},
+		{"POST", "/revive", 400, "BAD_REQUEST"},
+		{"POST", "/revive?via=A", 400, "BAD_REQUEST"}, // itself
+		{"GET", "/status", 200, ""},
+	})
+	if st := getStatus(t, srv); !st.Killed {
+		t.Error("a failed revive must leave the node killed")
+	}
+}
+
+// getStatus returns GET /status.
+func getStatus(t *testing.T, srv *httptest.Server) statusResponse {
+	t.Helper()
+	resp, err := srv.Client().Get(srv.URL + "/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var st statusResponse
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// postRevive sends POST path, expects 202 {"revived": true} and returns via.
+func postRevive(t *testing.T, srv *httptest.Server, path string) string {
+	t.Helper()
+	resp, err := srv.Client().Post(srv.URL+path, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Revived bool   `json:"revived"`
+		Via     string `json:"via"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || resp.StatusCode != http.StatusAccepted || !body.Revived {
+		t.Fatalf("POST %s = %d %+v (%v), want 202 revived", path, resp.StatusCode, body, err)
+	}
+	return body.Via
 }
 
 // A panic in a handler must give 500 and must not stop the server.

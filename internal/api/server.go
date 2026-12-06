@@ -21,16 +21,15 @@ type Delayer interface {
 // Server serves the REST API of one node.
 type Server struct {
 	node   *node.Node   // node on which are operations called
-	stop   func()       // stops the node, used by POST /kill
 	log    *slog.Logger // request log and internal errors
 	delays Delayer      // message delays, used by /setDelay and /status
 
 	joinTimeout time.Duration // how long POST /join waits; tests make it shorter
 }
 
-// New returns a Server for n. stop is called by POST /kill.
-func New(n *node.Node, stop func(), log *slog.Logger, delays Delayer) *Server {
-	return &Server{node: n, stop: stop, log: log, delays: delays, joinTimeout: node.JoinTimeout}
+// New returns a Server for n.
+func New(n *node.Node, log *slog.Logger, delays Delayer) *Server {
+	return &Server{node: n, log: log, delays: delays, joinTimeout: node.JoinTimeout}
 }
 
 // Handler returns the HTTP handler with all routes, wrapped in the
@@ -55,6 +54,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /join", s.join)
 	mux.HandleFunc("POST /leave", s.leave)
 	mux.HandleFunc("POST /kill", s.kill)
+	mux.HandleFunc("POST /revive", s.revive)
 
 	// Everything else, registered last.
 	mux.HandleFunc("/", s.notFound)
@@ -206,12 +206,32 @@ func (s *Server) leave(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"leaving": true})
 }
 
-// kill stops the node at once, without telling anyone (simulated crash).
+// kill cuts the node off from the other nodes, without telling anyone
+// (simulated crash). The process and this API keep running, so
+// /revive can bring it back.
 //
 //	POST /kill
 func (s *Server) kill(w http.ResponseWriter, r *http.Request) {
+	if err := s.node.Kill(); err != nil {
+		s.writeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"killed": true})
-	go s.stop() // after the response is sent
+}
+
+// revive brings a killed node back: it clears its state and joins the
+// system again through via, or without via through the last leader it
+// knew, else its first former neighbor. It does not wait for the join.
+//
+//	POST /revive
+//	POST /revive?via=10.0.0.5:8081
+func (s *Server) revive(w http.ResponseWriter, r *http.Request) {
+	via, err := s.node.Revive(r.URL.Query().Get("via"))
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"revived": true, "via": via})
 }
 
 // notFound answers requests to unknown paths.
