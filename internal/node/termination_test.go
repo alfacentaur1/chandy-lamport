@@ -32,6 +32,9 @@ var watched = map[string]bool{
 	"COMPUTATION_RESUMED":    true,
 	"SNAPSHOT_START":         true,
 	"ROLLBACK_START":         true,
+	"NODE_DOWN":              true,
+	"LEADER_DOWN":            true,
+	"ELECTION_START":         true,
 }
 
 // logger returns a logger for node id that writes into l.

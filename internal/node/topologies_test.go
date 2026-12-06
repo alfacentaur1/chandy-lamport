@@ -32,6 +32,7 @@ type countingTransport struct {
 	byType       map[transport.MsgType]int
 	requestTimes map[string][]time.Time                // node -> when it sent each WORK_REQUEST
 	drop         func(to string, m transport.Msg) bool // if set and true, m is not sent
+	routes       map[string]transport.Transport        // node -> its own transport (e.g. delayed); set before start
 }
 
 func newCountingTransport(tr transport.Transport) *countingTransport {
@@ -46,7 +47,16 @@ func newCountingTransport(tr transport.Transport) *countingTransport {
 		tasksTo:      make(map[string]int),
 		byType:       make(map[transport.MsgType]int),
 		requestTimes: make(map[string][]time.Time),
+		routes:       make(map[string]transport.Transport),
 	}
+}
+
+// Consume receives through the node's own transport, if it has one.
+func (c *countingTransport) Consume(id string) (<-chan transport.Msg, error) {
+	if r, ok := c.routes[id]; ok {
+		return r.Consume(id)
+	}
+	return c.Transport.Consume(id)
 }
 
 // Send counts m and passes it on.
@@ -81,7 +91,11 @@ func (c *countingTransport) Send(to string, m transport.Msg) error {
 		c.boardsTo[to] += len(m.Boards)
 		c.tasksTo[to]++
 	}
+	inner, ok := c.routes[m.From]
 	c.mu.Unlock()
+	if ok {
+		return inner.Send(to, m)
+	}
 	return c.Transport.Send(to, m)
 }
 

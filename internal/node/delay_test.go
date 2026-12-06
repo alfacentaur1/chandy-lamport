@@ -86,6 +86,9 @@ func TestSnapshotsWithDelays(t *testing.T) {
 	t.Logf("%d snapshots, %d with boards in channels", count, withChannels)
 }
 
+// productionTiming is the timing of a real node (the constants).
+var productionTiming = timing{defaultHeartbeatInterval, defaultFailureTimeout, defaultElectionTimeout}
+
 // CheckDelays takes d = send + recv + jitter just under 1.5 s and
 // rejects it at the limit.
 func TestCheckDelays(t *testing.T) {
@@ -108,5 +111,103 @@ func TestCheckDelays(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Errorf("CheckDelays(%v, %v, %v) = %v, want ok %v", tc.send, tc.recv, tc.jitter, err, tc.ok)
 		}
+	}
+}
+
+// One node whose messages are delayed by at least 1 s, with the real
+// timing: no false failure, no election after the start, a snapshot
+// catches boards in channels and termination is detected with 92.
+func TestSlowNode(t *testing.T) {
+	ms := time.Millisecond
+	delays := []struct {
+		name               string
+		send, recv, jitter time.Duration
+	}{
+		{"send1000", 1000 * ms, 0, 0},
+		{"send600recv400jitter200", 600 * ms, 400 * ms, 200 * ms},
+	}
+	for _, gr := range graphs[:2] { // ring5, mesh5
+		for _, d := range delays {
+			t.Run(gr.name+"/"+d.name, func(t *testing.T) {
+				t.Parallel()
+				if err := CheckDelays(d.send, d.recv, d.jitter); err != nil {
+					t.Fatalf("bad test: %v", err)
+				}
+				runSlowNode(t, gr.g, "n2", d.send, d.recv, d.jitter)
+			})
+		}
+	}
+}
+
+// runSlowNode runs g with the real timing, where node slow sends and
+// receives through a DelayTransport with the given delays. The slow
+// node starts the computation, so at first all boards come from it,
+// delayed, and the snapshots from n0 catch them in channels.
+func runSlowNode(t *testing.T, g topology.Graph, slow string, send, recv, jitter time.Duration) {
+	mem := transport.NewMemory(0)
+	d := transport.NewDelay(mem, slog.New(slog.DiscardHandler))
+	d.SetDelays(send, recv, jitter)
+	t.Cleanup(func() { d.Close() }) // after the nodes stopped; closes mem too
+	// 10 ms steps: the computation lasts several seconds, long enough
+	// for the snapshots below.
+	c := startClusterWith(t, g, mem, mem, productionTiming,
+		map[string]transport.Transport{slow: d}, 10*time.Millisecond)
+
+	waitForIn(t, "agreement on n0", 20*time.Second, func() bool { return c.agree("n0") }, c)
+	// Delayed ELECTIONs of the start may still be on the way.
+	time.Sleep(3 * (send + recv + jitter))
+	settled := time.Now()
+
+	if err := c.nodes[slow].StartCompute(8); err != nil {
+		t.Fatal(err)
+	}
+	withChannels := 0
+	for withChannels == 0 {
+		id := startNext(t, c.nodes["n0"])
+		results, err := collector.Collect(c.inbox, id, 20*time.Second)
+		if err != nil {
+			t.Fatalf("snapshot %d: %v", id, err)
+		}
+		rep := collector.Evaluate(id, results)
+		if rep.Total != 92 {
+			t.Errorf("snapshot %d: Total = %d, want 92 (report %+v)", id, rep.Total, rep)
+		}
+		if rep.InChannels > 0 {
+			withChannels++
+		}
+		if rep.Terminated {
+			break
+		}
+	}
+	if withChannels == 0 {
+		t.Error("no snapshot caught boards in channels")
+	}
+
+	waitForIn(t, "termination on every node", 60*time.Second, func() bool {
+		if len(c.events.find("TERMINATION_DETECTED")) == 0 {
+			return false
+		}
+		for _, id := range c.alive() {
+			st, err := c.nodes[id].Status()
+			if err != nil || !st.Terminated || st.TotalSolutions != 92 {
+				return false
+			}
+		}
+		return true
+	}, c)
+	c.checkSolutions(t)
+
+	for _, ev := range []string{"NODE_DOWN", "LEADER_DOWN"} {
+		if list := c.events.find(ev); len(list) > 0 {
+			t.Errorf("%d %s, no node failed: %v", len(list), ev, list)
+		}
+	}
+	for _, e := range c.events.find("ELECTION_START") {
+		if e.at.After(settled) {
+			t.Errorf("election after the start: %s at %v", e.node, e.at.Sub(settled))
+		}
+	}
+	if err := c.repaired(); err != nil {
+		t.Errorf("graph or membership changed: %v", err)
 	}
 }

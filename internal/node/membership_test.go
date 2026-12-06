@@ -37,9 +37,10 @@ type cluster struct {
 	nodes  map[string]*Node
 	cancel map[string]context.CancelFunc
 	done   map[string]chan struct{}
-	leader string    // expected leader; "" = the smallest live ID
-	tm     timing    // timing of every node
-	events *eventLog // termination events of all nodes
+	leader string        // expected leader; "" = the smallest live ID
+	tm     timing        // timing of every node
+	events *eventLog     // termination events of all nodes
+	step   time.Duration // step interval of every node
 }
 
 // startCluster runs one node per vertex of g. Every node knows all
@@ -70,6 +71,15 @@ func startClusterDelayTiming(t *testing.T, g topology.Graph, send, jitter time.D
 // collector reads mem directly). Closing tr must close mem too.
 func startClusterOn(t *testing.T, g topology.Graph, tr transport.Transport, mem *transport.Memory, tm timing) *cluster {
 	t.Helper()
+	return startClusterWith(t, g, tr, mem, tm, nil, time.Millisecond)
+}
+
+// startClusterWith is startClusterOn where the nodes in routes send and
+// receive through their own transport (on top of mem), and every node
+// steps every step.
+func startClusterWith(t *testing.T, g topology.Graph, tr transport.Transport, mem *transport.Memory, tm timing,
+	routes map[string]transport.Transport, step time.Duration) *cluster {
+	t.Helper()
 	c := &cluster{
 		g:      g,
 		tm:     tm,
@@ -78,6 +88,10 @@ func startClusterOn(t *testing.T, g topology.Graph, tr transport.Transport, mem 
 		cancel: make(map[string]context.CancelFunc),
 		done:   make(map[string]chan struct{}),
 		events: &eventLog{},
+		step:   step,
+	}
+	for id, r := range routes {
+		c.tr.routes[id] = r
 	}
 	inbox, err := mem.Consume(transport.CollectorID)
 	if err != nil {
@@ -117,7 +131,7 @@ func (c *cluster) join(id, via string) {
 func (c *cluster) launch(n *Node) {
 	id := n.ID
 	n.SetHeartbeat(c.tm.heartbeat, c.tm.timeout, c.tm.election)
-	n.stepInterval = time.Millisecond
+	n.stepInterval = c.step
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
