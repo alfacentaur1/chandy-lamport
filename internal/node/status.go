@@ -18,7 +18,7 @@ type Status struct {
 	Electing            bool                `json:"electing"`            // ELECTION sent, waiting for OK
 	WaitingCoordinator  bool                `json:"waitingCoordinator"`  // got OK, waiting for COORDINATOR
 	HeartbeatInterval   string              `json:"heartbeatInterval"`   // for information, e.g. "1s"
-	FailureTimeout      string              `json:"failureTimeout"`      // for information, e.g. "3s"
+	FailureTimeout      string              `json:"failureTimeout"`      // for information, e.g. "6s"
 	Graph               map[string][]string `json:"graph"`               // this node's copy of the graph
 	LastSnapshotAborted int                 `json:"lastSnapshotAborted"` // ID, 0 if none
 

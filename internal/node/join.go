@@ -20,7 +20,7 @@ import (
 // takes over the leadership just because of a smaller ID.
 
 // JoinTimeout is how long POST /join waits for the JOIN_ACK.
-const JoinTimeout = 5 * FailureTimeout
+const JoinTimeout = 15 * time.Second
 
 // joinState is a join in progress on the new node.
 type joinState struct {

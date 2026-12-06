@@ -370,15 +370,30 @@ func TestSetDelayBadInput(t *testing.T) {
 		{"POST", "/setDelay?recv=-5ms", 400, "BAD_REQUEST"},
 		{"POST", "/setDelay?jitter=10", 400, "BAD_REQUEST"}, // no unit
 		{"POST", "/delay", 404, "NOT_FOUND"},                // old endpoint is gone
-		// 2 × 800ms > failureTimeout / 2: false failure detections.
-		{"POST", "/setDelay?send=800ms", 400, "BAD_REQUEST"},
-		{"POST", "/setDelay?send=300ms&recv=300ms&jitter=200ms", 400, "BAD_REQUEST"},
+		// send + recv + jitter must be under 1.5 s.
+		{"POST", "/setDelay?send=1500ms", 400, "BAD_REQUEST"},
+		{"POST", "/setDelay?send=600ms&recv=600ms&jitter=300ms", 400, "BAD_REQUEST"},
 	})
 
 	// A rejected request must not change anything.
 	send, recv, jitter := env.api.delays.Delays()
 	if send != 0 || recv != 0 || jitter != 0 {
 		t.Errorf("delays changed to %v %v %v by a bad request", send, recv, jitter)
+	}
+}
+
+// Delays just under the CheckDelays limit (1.5 s in total) are taken.
+func TestSetDelayLimit(t *testing.T) {
+	env := newTestEnv(t)
+	run(t, env.srv, []request{
+		{"POST", "/setDelay?send=1s", 200, ""},
+		{"POST", "/setDelay?send=600ms&recv=400ms&jitter=200ms", 200, ""},
+		{"POST", "/setDelay?send=1499ms&recv=0s&jitter=0s", 200, ""},
+		{"POST", "/setDelay?send=1500ms", 400, "BAD_REQUEST"},
+		{"POST", "/setDelay?send=1s&recv=400ms&jitter=100ms", 400, "BAD_REQUEST"},
+	})
+	if send, recv, jitter := env.api.delays.Delays(); send != 1499*time.Millisecond || recv != 0 || jitter != 0 {
+		t.Errorf("delays = %v %v %v, want 1.499s 0s 0s", send, recv, jitter)
 	}
 }
 

@@ -9,26 +9,41 @@ import (
 )
 
 // Timing of heartbeats and elections. All nodes must use the same values,
-// so they are constants, not flags.
+// so they are constants, not flags. They allow message delays of more
+// than 1 s (CheckDelays).
 const (
 	defaultHeartbeatInterval = time.Second
-	defaultFailureTimeout    = 3 * defaultHeartbeatInterval
-	defaultElectionTimeout   = time.Second // how long to wait for OK and for COORDINATOR
+	defaultFailureTimeout    = 6 * time.Second
+	defaultElectionTimeout   = 3 * time.Second // how long to wait for OK and for COORDINATOR
 )
 
 // FailureTimeout is how long a node may stay silent before it is
-// considered dead. The API uses it to reject too large message delays.
+// considered dead.
 const FailureTimeout = defaultFailureTimeout
 
-// CheckDelays returns an error if message delays this large could make
-// a heartbeat round trip (2 × (send + recv + jitter)) take more than
-// half the failure timeout, which would cause false failure detections.
+// CheckDelays returns an error if message delays this large could cause
+// false failure detections or elections. With d = send + recv + jitter
+// (the longest delay of one message), a round trip (2 × d) must be
+// shorter than the election timeout, and a heartbeat interval plus a
+// round trip shorter than the failure timeout: d < 1.5 s.
 func CheckDelays(send, recv, jitter time.Duration) error {
-	if 2*(send+recv+jitter) > FailureTimeout/2 {
-		return fmt.Errorf("delays too large: 2 × (send + recv + jitter) must be at most %v (failureTimeout / 2), otherwise they cause false failure detections",
-			FailureTimeout/2)
+	return checkDelays(send+recv+jitter, defaultHeartbeatInterval, defaultFailureTimeout, defaultElectionTimeout)
+}
+
+// checkDelays is CheckDelays for the given timing (tests use shorter ones).
+func checkDelays(d, heartbeat, failureTimeout, electionTimeout time.Duration) error {
+	if 2*d >= electionTimeout || heartbeat+2*d >= failureTimeout {
+		return fmt.Errorf("delays too large: send + recv + jitter = %v must be under %v "+
+			"(2 × it < electionTimeout %v and heartbeatInterval %v + 2 × it < failureTimeout %v), "+
+			"otherwise they cause false failure detections",
+			d, maxDelay(heartbeat, failureTimeout, electionTimeout), electionTimeout, heartbeat, failureTimeout)
 	}
 	return nil
+}
+
+// maxDelay returns the bound that send + recv + jitter must stay under.
+func maxDelay(heartbeat, failureTimeout, electionTimeout time.Duration) time.Duration {
+	return min(electionTimeout/2, (failureTimeout-heartbeat)/2)
 }
 
 // membership is what the node knows about the live nodes of the system.

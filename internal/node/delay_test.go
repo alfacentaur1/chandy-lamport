@@ -85,3 +85,28 @@ func TestSnapshotsWithDelays(t *testing.T) {
 	}
 	t.Logf("%d snapshots, %d with boards in channels", count, withChannels)
 }
+
+// CheckDelays takes d = send + recv + jitter just under 1.5 s and
+// rejects it at the limit.
+func TestCheckDelays(t *testing.T) {
+	ms := time.Millisecond
+	cases := []struct {
+		send, recv, jitter time.Duration
+		ok                 bool
+	}{
+		{0, 0, 0, true},
+		{1000 * ms, 0, 0, true},
+		{600 * ms, 400 * ms, 200 * ms, true},
+		{1499 * ms, 0, 0, true},
+		{1000 * ms, 300 * ms, 199 * ms, true},
+		{1500 * ms, 0, 0, false},
+		{1000 * ms, 400 * ms, 100 * ms, false},
+		{2 * time.Second, 0, 0, false},
+	}
+	for _, tc := range cases {
+		err := CheckDelays(tc.send, tc.recv, tc.jitter)
+		if (err == nil) != tc.ok {
+			t.Errorf("CheckDelays(%v, %v, %v) = %v, want ok %v", tc.send, tc.recv, tc.jitter, err, tc.ok)
+		}
+	}
+}

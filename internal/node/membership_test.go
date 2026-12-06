@@ -360,12 +360,12 @@ func TestComputeWithElection(t *testing.T) {
 //
 // The timing is twice the default, so a short pause of the whole test
 // process (all tests run in parallel) is not taken for a failure; the
-// delays are scaled to the CheckDelays limit of this timing.
+// delays are close to the CheckDelays limit of this timing (40 ms).
 func TestNoFalseFailuresAtDelayLimit(t *testing.T) {
 	tm := timing{2 * testHeartbeat, 2 * testTimeout, 2 * testElection}
-	send, jitter := 24*time.Millisecond, 6*time.Millisecond
-	if 2*(send+jitter) > tm.timeout/2 {
-		t.Fatal("bad test: delays over the CheckDelays limit")
+	send, jitter := 30*time.Millisecond, 6*time.Millisecond
+	if err := checkDelays(send+jitter, tm.heartbeat, tm.timeout, tm.election); err != nil {
+		t.Fatalf("bad test: %v", err)
 	}
 	for _, gr := range graphs {
 		t.Run(gr.name, func(t *testing.T) {

@@ -175,9 +175,9 @@ func TestRollback(t *testing.T) {
 // Started from a leaf, the snapshot needs the most hops: the results
 // come from 2 to 5 hops after the start.
 func TestSnapshotCompleteAtDelayLimit(t *testing.T) {
-	send, jitter := 12*time.Millisecond, 3*time.Millisecond
-	if 2*(send+jitter) > testTimeout/2 {
-		t.Fatal("bad test: delays over the CheckDelays limit")
+	send, jitter := 15*time.Millisecond, 3*time.Millisecond // limit: 20 ms
+	if err := checkDelays(send+jitter, testHeartbeat, testTimeout, testElection); err != nil {
+		t.Fatalf("bad test: %v", err)
 	}
 	c := startClusterDelay(t, topology.Tree(nodeIDs(7), 2), send, jitter)
 	c.waitRepaired(t, "start")
