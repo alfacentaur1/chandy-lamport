@@ -98,6 +98,7 @@ func (n *Node) clearState() {
 	n.waitingForWork, n.workRequestTo = false, ""
 	n.partials = make(map[int]*partialSnapshot)
 	n.lastComplete = completeSnapshot{}
+	n.holders = nil
 	n.deferred = nil
 	n.needRollback = false
 	n.term = termination{}

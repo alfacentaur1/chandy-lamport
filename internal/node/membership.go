@@ -235,6 +235,7 @@ func (n *Node) removeMember(id string, failed bool) {
 	delete(n.mem.members, id)
 	delete(n.mem.lastSeen, id)
 	delete(n.term.reports, id)
+	n.holders = slices.DeleteFunc(n.holders, func(h string) bool { return h == id }) // may come back empty
 	event := "NODE_LEFT"
 	if failed {
 		n.mem.down[id] = true

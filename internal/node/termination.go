@@ -160,6 +160,7 @@ func (n *Node) resume(args ...any) {
 // The ID stays, so late results of old snapshots are still ignored.
 func (n *Node) forgetSnapshots() {
 	n.lastComplete.parts = nil
+	n.holders = nil
 	n.partials = make(map[int]*partialSnapshot)
 }
 

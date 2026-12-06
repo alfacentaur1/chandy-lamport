@@ -89,6 +89,7 @@ func (n *Node) becomeCoordinator() {
 	// The old leader may have died right after it detected termination.
 	n.clearReports()
 	n.checkTermination()
+	n.syncKeepers() // the new successor may not hold the last complete snapshot
 }
 
 // electionTick checks the election timeouts. Called on every heartbeat tick.

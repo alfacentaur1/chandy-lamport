@@ -27,7 +27,8 @@ const (
 	TypeCoordinator MsgType = "COORDINATOR" // to all members: "I am the leader"
 
 	// Recovery after a failure: leader -> every live node.
-	TypeRollback MsgType = "ROLLBACK" // go back to the last complete snapshot, start a new epoch
+	TypeRollback   MsgType = "ROLLBACK"    // go back to the last complete snapshot, start a new epoch
+	TypeKeeperSync MsgType = "KEEPER_SYNC" // leader -> new keeper: the last complete snapshot
 
 	// Join and leave, sent directly to node IDs.
 	TypeJoin         MsgType = "JOIN"          // new node -> via or leader, Node is via
@@ -49,13 +50,13 @@ type Msg struct {
 	From       string              `json:"from"`                 // sender ID (IP:port) - unique
 	Type       MsgType             `json:"type"`                 // message type
 	Clock      int                 `json:"clock"`                // Lamport timestamp
-	Epoch      int                 `json:"epoch,omitempty"`      // TASK, WORK_REQUEST, MARK, SNAPSHOT_RESULT, ROLLBACK, JOIN_ACK: epoch of the sender
-	SnapshotID int                 `json:"snapshotId,omitempty"` // MARK, and to discard stale messages
+	Epoch      int                 `json:"epoch,omitempty"`      // TASK, WORK_REQUEST, MARK, SNAPSHOT_RESULT, ROLLBACK, JOIN_ACK: epoch of the sender; KEEPER_SYNC: of the snapshot
+	SnapshotID int                 `json:"snapshotId,omitempty"` // MARK, KEEPER_SYNC, and to discard stale messages
 	Boards     [][]int             `json:"boards,omitempty"`     // TASK: boards handed over; ROLLBACK: boards of dead nodes
 	Neighbors  []string            `json:"neighbors,omitempty"`  // HEARTBEAT: sender's neighbors; JOIN_ACK: new node's neighbors
 	N          int                 `json:"n,omitempty"`          // TASK, ROLLBACK, JOIN_ACK, HEARTBEAT (with Pending), HEARTBEAT_ACK: board size
 	Snapshot   *SnapshotResult     `json:"snapshot,omitempty"`   // SNAPSHOT_RESULT, ROLLBACK: the receiver's saved part
-	Members    []string            `json:"members,omitempty"`    // HEARTBEAT_ACK, JOIN_ACK, SNAPSHOT_RESULT, ROLLBACK: live nodes
+	Members    []string            `json:"members,omitempty"`    // HEARTBEAT_ACK, JOIN_ACK, SNAPSHOT_RESULT, ROLLBACK: live nodes; KEEPER_SYNC: the keepers
 	Order      []string            `json:"order,omitempty"`      // HEARTBEAT_ACK, JOIN_ACK: succession order (who becomes leader after whom)
 	Node       string              `json:"node,omitempty"`       // NODE_DOWN, NODE_LEFT, CONNECT, LEAVE: that node; JOIN: via; JOIN_REDIRECT: the leader
 	Down       []string            `json:"down,omitempty"`       // HEARTBEAT_ACK: nodes the leader declared dead
@@ -64,6 +65,8 @@ type Msg struct {
 	Pending    int                 `json:"pending,omitempty"`    // HEARTBEAT: boards waiting at the sender
 	Processed  int                 `json:"processed,omitempty"`  // HEARTBEAT: boards the sender has processed
 	Terminated bool                `json:"terminated,omitempty"` // HEARTBEAT_ACK: the leader detected termination
+
+	Parts map[string]SnapshotResult `json:"parts,omitempty"` // KEEPER_SYNC: every node's part of the snapshot
 }
 
 // SnapshotResult is one node's part of a global snapshot: its saved

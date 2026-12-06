@@ -50,6 +50,7 @@ type Node struct {
 	computeN     int                      // board size of the computation, 0 if none was started
 	partials     map[int]*partialSnapshot // leader and successor: results still coming in
 	lastComplete completeSnapshot         // leader and successor: last snapshot with all results
+	holders      []string                 // leader: nodes known to hold lastComplete (keepersync.go)
 
 	// Join and leave (join.go, leave.go).
 	joinVia    string     // set by SetJoin: join through this node at start, no election
@@ -145,8 +146,10 @@ func (n *Node) Run(ctx context.Context) error {
 			n.log.Info("STOP", "lc", n.clock.Tick())
 			return nil
 		}
-		// After every event, so NODE_DOWN goes out before ROLLBACK.
+		// After every event, so NODE_DOWN goes out before ROLLBACK and
+		// KEEPER_SYNC.
 		n.rollbackIfNeeded()
+		n.syncKeepers()
 		if n.exit {
 			n.log.Info("LEFT", "lc", n.clock.Tick())
 			return nil
@@ -242,6 +245,8 @@ func (n *Node) dispatch(m transport.Msg) {
 		}
 	case transport.TypeRollback:
 		n.onRollback(m)
+	case transport.TypeKeeperSync:
+		n.onKeeperSync(m)
 	case transport.TypeJoin:
 		n.onJoin(m)
 	case transport.TypeJoinRedirect:

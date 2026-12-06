@@ -108,6 +108,7 @@ func (n *Node) onSnapshotResult(m transport.Msg) {
 	}
 
 	n.lastComplete = completeSnapshot{id: m.SnapshotID, epoch: n.epoch, parts: p.parts}
+	n.holders = n.keepers() // every member sent its part to them
 	for id := range n.partials {
 		if id < m.SnapshotID {
 			delete(n.partials, id)

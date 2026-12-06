@@ -38,6 +38,8 @@ var watched = map[string]bool{
 	"NODE_JOINED":            true,
 	"KILLED":                 true,
 	"REVIVED":                true,
+	"KEEPER_SYNC_SENT":       true,
+	"KEEPER_SYNC_RECV":       true,
 }
 
 // logger returns a logger for node id that writes into l.
