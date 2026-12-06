@@ -1,0 +1,711 @@
+# Fact sheet for the user documentation
+
+Everything here is taken from the code and scripts on branch `feature/rollback`. References name the file (and the function where it helps). "not found" means the repository has no such thing. The REST API is also described in `docs/openapi.yaml` (OpenAPI 3.1).
+
+## 1. Setup
+
+**Go**
+- Go version: `go 1.27` (`go.mod:3`). Module name: `chandy-lamport-global-snapshot` (`go.mod:1`).
+- The only dependency is `github.com/rabbitmq/amqp091-go v1.17.0` (`go.mod:5`).
+- CI image: `golang:1.27` (`.gitlab-ci.yml`).
+
+**RabbitMQ (`docker-compose.yml`)**
+- One service, `rabbitmq`, image `rabbitmq:3-management` (`docker-compose.yml`).
+- Ports: `5672:5672` for AMQP and `15672:15672` for the management UI (`docker-compose.yml`).
+- User setup: `env_file: .env` (`docker-compose.yml`). The image takes the user from `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS` in `.env`.
+- Not found: volumes, a definitions file, vhost settings, a healthcheck.
+- Start it with `docker compose up -d`. This is only mentioned in a comment (`scripts/run.sh`).
+
+**`.env` variable names** (values are not copied here)
+- `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS`, `AMQP_URL`.
+- `.env` is git-ignored (`.gitignore:1`). Not found: `.env.example`.
+
+**How the AMQP URL is built**
+- It is not built. Node and collector read the whole URL from the environment variable `AMQP_URL` (`cmd/node/main.go`, `cmd/collector/main.go`).
+- If it is missing, the program exits with "AMQP_URL is not set" (`cmd/node/main.go`).
+- Expected form, from the usage comment: `amqp://user:pass@localhost:5672/` (`cmd/node/main.go`).
+- The URL is logged with the password redacted, `u.Redacted()` (`cmd/node/main.go`).
+- `scripts/run.sh` loads `.env` only when `AMQP_URL` is not exported (`scripts/run.sh`). The URL inside `.env` must already be complete.
+
+**How the RabbitMQ transport is used**
+- Every node has a queue named `node.<id>` (`internal/transport/rabbit.go`). The collector's queue is `node.collector` (`internal/transport/msg.go`).
+- Messages are published to the default exchange, with the queue name as the routing key (`rabbit.go`).
+- Queues: not durable, not auto-delete, not exclusive (`rabbit.go`).
+- Messages are auto-acked and never requeued (`rabbit.go`). Publishing times out after 5 s (`rabbit.go`).
+
+## 2. Running
+
+### `cmd/node` flags (`cmd/node/main.go`)
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-id` | `""` (required) | Node ID, e.g. `10.0.0.5:8081`. |
+| `-neighbors` | `""` | Comma-separated neighbor IDs. |
+| `-topology` | `""` | Topology JSON file. The neighbors of `-id` come from it, and the node learns the whole graph and all members (`main.go`). |
+| `-join` | `""` | Join a running system through this node ID. Cannot be combined with `-topology` or `-neighbors` (`main.go`). |
+| `-v` | `false` | Debug log level: also logs every sent and received message. |
+| `-listen` | `""` | REST address, e.g. `:8081`. By default `":" + port` of `-id` (`main.go`). |
+| `-send-delay` | `0` | Delay before each message is sent. |
+| `-recv-delay` | `0` | Delay before each received message is handled. |
+| `-jitter` | `0` | Random extra delay up to this value, added to both. |
+| `-compute` | `0` | Start n-queens with this board size at startup (`main.go`). |
+
+- `-neighbors` and `-topology` together are an error (`main.go`). So are negative delays, or delays over the CheckDelays limit (`main.go`).
+- With neither `-topology` nor `-join`, the node knows only itself and its neighbors (`internal/node/node.go`).
+- If `-id` has no port and `-listen` is not given, the node exits with an error (`main.go`).
+
+### `cmd/collector` flags (`cmd/collector/main.go`)
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-topology` | `""` | Optional. Used only for results that carry no member list. |
+| `-nodes` | `0` | Optional node count, instead of `-topology`. Same use. |
+| `-timeout` | `30s` | Give up on a snapshot this long after its first result. |
+| `-v` | `false` | Debug log level. |
+
+- `-topology` and `-nodes` together are an error (`main.go`).
+- Nodes always send their member list (`internal/node/snapshot.go`), so the collector normally waits for the members named in the first result (`collector/main.go`).
+
+### `cmd/gentopo` flags (`cmd/gentopo/main.go`)
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-type` | `ring` | `single`, `pair`, `line`, `ring`, `mesh` or `tree`. |
+| `-n` | `5` | Number of nodes. Ignored for `single` (1) and `pair` (2). |
+| `-k` | `2` | Children per node for `tree`. |
+| `-host` | `127.0.0.1` | Host part of every ID. One host for all nodes. |
+| `-base-port` | `8081` | Port of the first node. The others get +1, +2, … |
+| `-o` | `""` | Output file. Default is stdout. |
+
+### `scripts/run.sh`
+- Usage: `scripts/run.sh [-v] <topology.json> [N]`. N (default `8`) is used only in the printed curl examples. `-v` is passed to every node and the collector (Debug level).
+- Changes to the repo root (`run.sh`). Needs `AMQP_URL`, either exported or in `.env` (`run.sh`).
+- Refuses to start if `logs/pids` is not empty (`run.sh`).
+- Builds `bin/node` and `bin/collector` (`run.sh`).
+- Takes the node IDs from the topology file's keys with grep (`run.sh`).
+- Starts in the background (`run.sh`):
+  - `bin/collector [-v] -topology <file>`;
+  - `bin/node [-v] -id <id> -topology <file>` for every ID.
+- Where output goes:
+  - stdout (the same lines as the log) goes to `logs/collector.out` and `logs/<id with ':' replaced by '_'>.out`;
+  - stderr goes to `logs/collector.err` and `logs/<id with ':' replaced by '_'>.err`;
+  - each program writes its own log to `logs/<name>.log`;
+  - PIDs are appended to `logs/pids`.
+- Finally it prints example commands: compute, snapshot, status, join of a new node on port `8090`, leave, a grep for events, and stop (`run.sh`).
+- `-v` sets the level to Debug (`internal/logging/logger.go`), which adds the Debug events from section 7 (SEND, RECV, RECORDED, …).
+
+### Batch scripts
+All of them take the node IDs as arguments (no hard-coded ports), call the REST APIs of nodes that are already running (start them with `run.sh`), print every step and then the matching log lines from `logs/*.log` (only lines written since the step started). Shared helpers are in `scripts/lib.sh` (curl, JSON fields with grep/sed, no jq). `TIMEOUT` (default 600 s) limits every wait. The log checks work for nodes running on the same machine.
+
+- `scripts/scenario.sh <node>...`: status, `POST /compute` on the first node, `SNAPSHOTS` (default 3) snapshots `PAUSE` (default 2) seconds apart with the next free ID, status again. `N` default 8.
+- `scripts/kill_revive.sh <node> <node> <node>...`: computes `N` (default 8) from the first node, takes a snapshot, kills the third node, waits for `NODE_DOWN` and `ROLLBACK_APPLIED`, revives it, waits for its `JOINED` and for `TERMINATION_DETECTED`, compares the total with the expected one and prints the status of all nodes.
+- `scripts/delay_demo.sh <node> <node>...`: sets `send=1000ms` (`DELAY`) on the second node, computes `N` (default 6) from the first, takes snapshots until one reports `inChannels > 0` (reads `GET /snapshot/last` from the leader), sets the delay back to 0, waits for termination, checks that no `NODE_DOWN`/`LEADER_DOWN` was logged and prints the reports.
+- `scripts/topology_demo.sh <node>...` (e.g. 5 nodes): removes the nodes from the last one to the second, alternating `/leave` and `/kill`, then adds them back in reverse order (`/revive?via=<first>` for a killed node; a node that left is started again alone with `bin/node -id <id>` and joins with `/join?via=<first>`). After every step it waits for the expected member count and runs a computation (`N` default 6) that must end with the expected total on every live node.
+- Expected totals for N = 1..10: 1, 0, 0, 2, 10, 4, 40, 92, 352, 724.
+- A script that stops nodes: not found (only the printed `kill $(cat logs/pids) && rm logs/pids`).
+
+### Topology file format
+- A JSON object mapping each node ID to the list of its neighbor IDs (`internal/topology/topology.go`).
+- On load it is checked (`topology.go`): every neighbor is a node, edges are symmetric, there are no self-loops and no duplicates, and the graph is connected.
+- Example (`topologies/pair.json`):
+  ```json
+  {
+    "127.0.0.1:8081": ["127.0.0.1:8082"],
+    "127.0.0.1:8082": ["127.0.0.1:8081"]
+  }
+  ```
+- Files in `topologies/`: `line5.json`, `mesh5.json`, `pair.json`, `ring5.json`, `single.json`, `tree7.json`. They all use `127.0.0.1` with ports from `8081`.
+- `README.md` is empty.
+
+## 3. REST API (`internal/api`)
+
+**General**
+- Routes are listed in one table, `routes()` in `internal/api/server.go`. `docs/openapi.yaml` describes the same routes; `TestOpenAPIRoutes` fails when they differ, and `TestOpenAPIStatusFields` checks the `/status` fields against the spec.
+- Every response is JSON (`server.go`).
+- Error format, for every error (`internal/api/errors.go`):
+  ```json
+  {"error": {"code": "SNAPSHOT_RUNNING", "message": "snapshot already running"}}
+  ```
+- Error codes (`errors.go`):
+
+  | Code | HTTP status |
+  |---|---|
+  | `BAD_REQUEST` | 400 |
+  | `NODE_STOPPED` | 503 |
+  | `COMPUTE_RUNNING` | 409 |
+  | `SNAPSHOT_RUNNING` | 409 |
+  | `SNAPSHOT_OLD` | 409 |
+  | `ALREADY_MEMBER` | 409 |
+  | `LEAVING` | 409 |
+  | `JOIN_TIMEOUT` | 504 |
+  | `NO_SNAPSHOT` | 404 |
+  | `NOT_KEEPER` | 404 |
+  | `KILLED` | 409 |
+  | `NOT_KILLED` | 409 |
+  | `NOT_FOUND` | 404 |
+  | `INTERNAL` | 500 (message "internal error"; details go only to the log) |
+
+- A panic in a handler becomes a 500 response (`internal/api/middleware.go`).
+- Every request is logged as `API request` (`middleware.go`).
+- `NODE_STOPPED` comes from any endpoint that goes through the event loop (`Do`) after the node has stopped.
+- Unknown paths go to the catch-all `/` and get 404 `NOT_FOUND` (`server.go`). An existing path with the wrong method also matches `/`, so it gets 404 too. That follows from Go's ServeMux rules; no test covers it.
+
+**`GET /status`** (`server.go`)
+- Returns the node's state plus this node's transport delays. Errors: 503.
+- Every field (`internal/node/status.go`, `server.go`):
+
+  | Field | Meaning |
+  |---|---|
+  | `id` | Node ID. |
+  | `neighbors` | Sorted neighbor IDs. |
+  | `clock` | Lamport clock. |
+  | `n` | Board size. |
+  | `pending` | Number of boards waiting. |
+  | `solutions` | Solutions found on this node. |
+  | `waitingForWork` | A WORK_REQUEST is out, no answer yet. |
+  | `snapshotActive` | A snapshot is running here. |
+  | `snapshotId` | Running snapshot, 0 if none. |
+  | `lastSnapshotId` | Last finished or aborted snapshot. |
+  | `leader` | Current leader, `""` during an election. |
+  | `isLeader` | This node is the leader. |
+  | `members` | Live nodes as this node knows them. |
+  | `electing` | ELECTION sent, waiting for OK. |
+  | `waitingCoordinator` | Got OK, waiting for COORDINATOR. |
+  | `heartbeatInterval` | e.g. `"1s"`. |
+  | `failureTimeout` | e.g. `"6s"`. |
+  | `graph` | This node's copy of the graph. |
+  | `lastSnapshotAborted` | ID of the last aborted snapshot, 0 if none. |
+  | `epoch` | Raised by every rollback. |
+  | `lastCompleteSnapshotId` | Set only on the leader and its successor; 0 if none. |
+  | `leaving` | The node is leaving. |
+  | `joining` | JOIN sent, no JOIN_ACK yet. |
+  | `order` | Succession order. |
+  | `terminated` | The computation has ended (detected by the leader). |
+  | `totalSolutions` | All solutions of the ended computation, 0 before. |
+  | `killed` | `POST /kill`: cut off from the other nodes until `/revive`. |
+  | `delays` | `{"send":"0s","recv":"0s","jitter":"0s"}` |
+
+**`POST /compute?n=<int>`** (`server.go`)
+- Success: 200 `{"n":8,"started":true}`.
+- Errors:
+  - 400 if `n` is missing or not a positive integer (`errors.go`);
+  - 409 `COMPUTE_RUNNING` if this node still has boards, or knows of a computation that has not terminated (`computeN > 0` and not terminated; `internal/node/app.go`);
+  - 409 `KILLED`;
+  - 503.
+- On the node: see section 6.
+
+**`POST /snapshot`, `POST /snapshot?id=<int>`** (`server.go`)
+- Without `id` the node takes the next free ID (newer than every snapshot it knows).
+- Success: 202 `{"snapshot":3,"started":true}`.
+- Errors:
+  - 400 if `id` is given but not a positive integer;
+  - 409 `KILLED`;
+  - 409 `SNAPSHOT_RUNNING` if a snapshot runs on this node;
+  - 409 `SNAPSHOT_OLD` if `id` ≤ this node's `lastSnapshotId` (`internal/node/snapshot.go`);
+  - 503.
+- On the node:
+  - Saves its state, starts recording all incoming channels and sends MARK to every neighbor (`snapshot.go`).
+  - The ID is checked only against this node's own last ID.
+
+**`GET /snapshot/last`** (`server.go`, `internal/node/lastsnapshot.go`)
+- On a keeper (the leader or its successor) with a complete snapshot, it returns 200 with:
+  - `id`;
+  - `epoch`, the epoch the snapshot was taken in;
+  - `report` from `collector.Evaluate`: `solutions`, `remaining`, `inChannels`, `total`, `terminated`;
+  - `nodes`, one entry per node: `node`, `pending`, `solutions`, `inChannels`.
+- 404 `NO_SNAPSHOT` on a keeper with no complete snapshot, none yet or forgotten by a new computation.
+- 404 `NOT_KEEPER` on any other node; the message names the leader.
+- Keepers copy the snapshot to a new keeper with `KEEPER_SYNC` (`keepersync.go`).
+
+**`POST /setDelay?send=&recv=&jitter=`** (`server.go`)
+- Success: 200 `{"send":"200ms","recv":"100ms","jitter":"50ms"}`.
+- Errors: 400 for a bad duration, a negative one, or one over the CheckDelays limit. Details are in section 8.
+
+**`POST /join?via=<id>`** (`server.go`)
+- Success: 200 `{"joined":true,"via":"10.0.0.5:8081"}`, sent after the JOIN_ACK arrives.
+- Errors:
+  - 400 if `via` is missing;
+  - 409 `ALREADY_MEMBER` if the node knows more than one member;
+  - 409 `LEAVING`;
+  - 504 `JOIN_TIMEOUT` after `JoinTimeout` = 15 s;
+  - 503.
+- Details are in section 4.
+
+**`POST /leave`** (`server.go`)
+- Success: 202 `{"leaving":true}`.
+- Errors: 409 `LEAVING` if the node is already leaving; 503.
+- Details are in section 4.
+
+**`POST /kill`** (`server.go`, `internal/node/kill.go`)
+- 200 `{"killed":true}`; a second `/kill` gives 409 `KILLED`.
+- The process and the REST API keep running. The node drops every outgoing message (`send`) and consumes and drops every incoming one (`handle`). `step` and `heartbeatTick` (join, election, leave, termination) do nothing. It logs `KILLED`, and `/status` shows `"killed": true`.
+- No message is sent to anyone: to the others this is a crash.
+- While killed: `/compute`, `/snapshot`, `/join` and `/leave` give 409 `KILLED`.
+- The process is stopped with Ctrl+C or its PID.
+
+**`POST /revive?via=<ID>`** (`via` optional)
+- 202 `{"revived":true,"via":"..."}`. It does not wait for the JOIN_ACK.
+- It clears the computation, the snapshots, partials, `lastComplete`, the deferred messages, termination, backoff and membership, logs `REVIVED` and joins through `via`. Without `via` it goes through the last leader it knew, else its first former neighbor.
+- Errors:
+  - 409 `NOT_KILLED`;
+  - 400 `BAD_REQUEST` if there is no `via` to use or `via` is the node itself.
+- Before failure detection, the leader's `onJoin` removes the node as failed (NODE_DOWN, rollback) and adds it again. After detection it is an ordinary join.
+
+## 4. Join and leave
+
+### Join (`internal/node/join.go`)
+
+**How it starts**
+- At startup with `-join <via>`: `Run` calls `startJoin` instead of an election (`node.go`, `join.go`).
+- With `POST /join?via=` on a running lone node (`join.go`).
+
+**Message flow**
+1. The new node X sends `JOIN{Node: via}` to `via` and sets the retry deadline to now + `failureTimeout` (`join.go`). While joining, its leader is `""` (`join.go`).
+2. A node that is not the leader answers `JOIN_REDIRECT{Node: its leader}` (`join.go`).
+   - X sends JOIN to that leader (`join.go`).
+   - If the redirect names no leader (an election is running), X waits `elect.timeout` (3 s) and tries again (`join.go`).
+3. The leader handles it (`join.go`):
+   - If X is still a member (it restarted before its failure was detected), the leader first removes it as failed and broadcasts NODE_DOWN, which leads to a rollback (`join.go`).
+   - Aborts a running snapshot (`join.go`).
+   - Adds X to the members and puts it at the end of the succession order (`join.go`).
+   - Picks X's neighbors (see below) and adds the edges. It connects itself directly if it is one of them; otherwise it sends `CONNECT{Node: X}` (`join.go`).
+   - Sends `JOIN_ACK` with epoch, members, order, graph, X's neighbors and N (`join.go`).
+   - Logs `NODE_JOINED`.
+4. A node that gets CONNECT adds X as a neighbor, aborts its running snapshot and logs `EDGE_ADDED reason=join` (`join.go`).
+5. X handles JOIN_ACK (`join.go`):
+   - takes over leader, members, order, graph and neighbors;
+   - takes the epoch and N;
+   - does not run an election;
+   - logs `JOINED`;
+   - then handles the messages it held back.
+
+**Who picks the two neighbors**
+- The leader does, in `pickNeighbors` (`join.go`).
+- First `via`, if it is a live member and not X itself.
+- Then the live members (the leader included) with the fewest neighbors in the leader's graph copy, smallest ID on a tie, until there are 2. With too few members there are fewer neighbors.
+
+**While joining** (`join.go`)
+- TASK, WORK_REQUEST, MARK and SNAPSHOT_RESULT are held back until JOIN_ACK.
+- Every other message is dropped (Debug `JOINING, message dropped`).
+
+**Timeouts and constants**
+- `JoinTimeout = 15 s`: how long `POST /join` waits (`join.go`).
+- JOIN is resent to `via` when there is no answer within `failureTimeout` = 6 s. This is checked on every heartbeat tick, every 1 s (`join.go`, `internal/node/membership.go`).
+- After `JOIN_TIMEOUT` the join is not cancelled: `joining` stays set and JOIN keeps being resent (`join.go`).
+
+**Boards and solutions**
+- The new node starts with no boards. It takes N from JOIN_ACK if it has no boards (`join.go`).
+- It gets work only through its own WORK_REQUESTs (section 6).
+- Keepers reject a snapshot taken while members changed (`rollback.go`).
+
+**Errors**
+- `ErrAlreadyMember` (409): the node knows more than 1 member (`join.go`).
+- `ErrLeaving` (409).
+- `ErrJoinTimeout` (504).
+- `ErrStopped` (503).
+- A second Join while one is running waits for the same ACK (`join.go`).
+
+### Leave (`internal/node/leave.go`)
+
+**Message flow**
+1. `POST /leave` → `startLeave` (`leave.go`):
+   - sets `leaving`;
+   - logs `LEAVE_START`;
+   - aborts a running snapshot;
+   - picks the heir.
+2. Heir = the neighbor with the smallest ID; if there is none, the leader; if the node is alone, none (`leave.go`).
+3. Handover: one `TASK{Boards: all pending, Solutions: all solutions, N}` goes to the heir, if there is anything to send. Then the node's pending and solutions are cleared and `WORK_HANDED_OVER` is logged (`leave.go`).
+4. Next step depends on the node (`leave.go`):
+   - **Alone:** it ends at once.
+   - **Leader:** it sends `NODE_LEFT{Node: itself}` to all members, logs `NODE_LEFT … leader=true`, and ends after `failureTimeout`. It sends no LEAVE.
+   - **WORK_REQUEST still unanswered:** LEAVE goes out after the answer arrives (`leave.go`) or after `failureTimeout`.
+   - **Otherwise:** it sends LEAVE at once.
+5. `LEAVE{Node: X}` goes to the heir, or to the leader if there is no heir (`leave.go`). It is resent every `failureTimeout` until LEAVE_ACK (`leave.go`).
+6. The heir forwards LEAVE to the leader. During an election it drops it, and the leaving node sends it again later (`leave.go`).
+7. The leader (`leave.go`):
+   - calls `removeMember(X, failed=false)`;
+   - sends `NODE_LEFT{Node: X}` to all other members;
+   - answers `LEAVE_ACK` to X.
+8. Other nodes remove X on NODE_LEFT. If X was the leader, they start an election, with no rollback (`leave.go`).
+9. X logs `LEAVE_ACK` and sets the end time to now + `failureTimeout` (`leave.go`).
+10. After that time `Run` logs `LEFT` and returns (`node.go`). The `cmd/node` process then exits.
+
+**Forwarding period** (`leave.go`): from `startLeave` until the end, the leaving node:
+- forwards every TASK with boards or solutions to the heir (`TASK_FORWARDED`);
+- answers WORK_REQUEST with an empty TASK;
+- applies a ROLLBACK and then hands everything over again;
+- takes the sender of a COORDINATOR as the new leader;
+- ignores all other messages (Debug);
+- takes no new work in `step` (`app.go`);
+- sends no heartbeats (`membership.go`).
+
+**Constants**
+- `failureTimeout` = 6 s: retry interval, forwarding period, and the wait for the WORK_REQUEST answer.
+- `leaveTick` runs on every heartbeat tick, every 1 s.
+
+**Errors**
+- `ErrLeaving` (409) on a second call (`leave.go`).
+- `ErrStopped` (503).
+- If there is no heir, a forwarded TASK is dropped with the Warn `TASK dropped, no heir` (`leave.go`).
+
+## 5. Removing a node: `removeMember` and `cleanupAfter`
+
+**`removeMember(id, failed)`** (`internal/node/membership.go`), in order:
+1. Deletes `id` from the members and from the leader's `lastSeen`.
+2. If `failed`, marks `id` as down and logs `NODE_DOWN`. Otherwise it logs `NODE_LEFT`.
+3. Calls `repairAfter(id)`.
+4. Calls `cleanupAfter(id, failed)`.
+
+**Who calls it with `failed = true`**
+- The leader, when `failureTimeout` passes without a heartbeat. It then broadcasts NODE_DOWN (`membership.go`).
+- A node getting HEARTBEAT_ACK whose `Down` list contains the node (`membership.go`).
+- A node getting NODE_DOWN (`membership.go`). NODE_DOWN about the node itself is ignored with a Warn.
+- An election winner, for each smaller member that did not answer (`internal/node/election.go`).
+- A node that saw no HEARTBEAT_ACK for `failureTimeout`, for the old leader (`election.go`).
+- The leader, on a JOIN from a node that is still a member (`join.go`).
+
+**Who calls it with `failed = false`**
+- The leader on LEAVE (`leave.go`).
+- Every node on NODE_LEFT (`leave.go`).
+
+**`repairAfter(dead)`** (`internal/node/repair.go`)
+- S = the former neighbors of `dead` that are still live, sorted. The hub is the smallest ID in S. Every other node of S gets an edge to the hub.
+- Every node changes its own copy of the graph. Only the two ends of a new edge add each other as neighbors.
+- Logs: `NEIGHBOR_DOWN` (if `dead` was a neighbor), `EDGE_ADDED` (`reason="repair after <dead>"`), `TOPOLOGY`.
+- Calling it a second time for the same node does nothing.
+- It is the same for failed nodes and nodes that left.
+
+**`cleanupAfter(dead, failed)`** (`repair.go`)
+- If this node's WORK_REQUEST was sent to `dead`, it stops waiting for the answer, so the next step asks another neighbor. Logs `WORK_REQUEST lost, will ask another neighbor`.
+- Aborts a running snapshot (`SNAPSHOT_ABORTED reason="node <dead> removed"`).
+- If the node failed: `markForRollback(dead)`. This sets `needRollback`. If this node knows of no computation (`computeN == 0`), `dead` is also removed from `epochMembers` (`internal/node/rollback.go`).
+- If the node left: `dead` is only removed from `epochMembers`. There is no rollback.
+
+**After the event, only for a failure** (`node.go`, `rollback.go`)
+- On the leader, `rollbackIfNeeded` → `startRollback` (`rollback.go`):
+  - Uses `lastComplete`. Without a usable one (none, or N = 0) it uses `computeN` and an empty snapshot. If that is also 0, it logs `ROLLBACK skipped, no computation`.
+  - Work of the dead nodes = their saved boards + the boards in their recorded incoming TASKs + their solutions.
+  - New epoch = epoch + 1. The dead nodes' boards are split round-robin over the live members, in sorted order.
+  - Sends `ROLLBACK` to every member in sorted order. The leader applies its own copy directly; it alone also takes the dead nodes' solutions.
+  - Without a snapshot (`snap.id == 0`), every node clears its state and the leader calls `beginCompute(N)` again.
+- Every node in `onRollback` (`rollback.go`):
+  - Ignores a ROLLBACK that is not newer than its epoch.
+  - Sets the epoch and `epochMembers`, clears the partial snapshots and aborts a running snapshot.
+  - Replaces its state with its saved part, plus the boards and solutions from TASKs in its recorded channels, plus the assigned boards.
+  - Stops waiting for work.
+  - Logs `ROLLBACK_APPLIED`.
+  - Handles the messages it deferred.
+- Epoch filter (`rollback.go`): TASK, WORK_REQUEST, MARK and SNAPSHOT_RESULT from an older epoch are dropped (Debug `STALE_EPOCH`). From a newer epoch they wait for the ROLLBACK (Debug `EPOCH_DEFERRED`).
+- `mem.down` also means that a WORK_REQUEST from a down node is ignored (`app.go`). A node is taken off the down list when it talks again (`membership.go`).
+
+## 6. Computation
+
+**Starting it**
+- `POST /compute?n=N` → `startCompute` on that node only (`app.go`).
+  - Refuses with `ErrComputeRunning` if this node has pending boards or knows of a running computation (`computeN > 0` and not terminated). A killed node refuses with `ErrKilled`.
+  - `beginCompute`: sets the state to `{N, Pending: [[]]}` (one empty board), remembers `computeN = N`, logs `COMPUTE_START`, forgets the kept snapshots (`forgetSnapshots`) and, after a termination, resumes (`COMPUTATION_RESUMED`). The rollback restart calls `beginCompute` directly, without the checks.
+  - No message is sent. The other nodes get work only by asking for it.
+- `cmd/node -compute N` does the same at startup (`cmd/node/main.go`).
+
+**Steps** (`app.go`): every `defaultStepInterval` = 500 ms (`node.go`):
+- If the node has boards, it processes one: it takes the last board (the stack top). A full board counts as a solution (`SOLUTION`). Otherwise its valid children are pushed back (`app.go`).
+- If it has no boards, no WORK_REQUEST is out, the computation has not terminated and the backoff allows it, it sends `WORK_REQUEST` to a random neighbor.
+- Backoff: after an empty TASK the next WORK_REQUEST waits one step, doubling up to 8 steps (500 ms → 4 s). A TASK with boards and every change of the terminated flag reset it.
+
+**Sharing work**
+- On WORK_REQUEST (`app.go`):
+  - With fewer than 2 boards, or while leaving, it answers with an empty `TASK{N}`.
+  - Otherwise it sends the first half (`Pending[:len/2]`, the oldest boards) as `TASK{N, Boards}` and logs `TASK_SENT`.
+- On TASK (`app.go`):
+  - Stops waiting for work and remembers N.
+  - Adds `Solutions` (non-zero only in a leave handover).
+  - Appends the boards and logs `TASK_RECV`.
+- A WORK_REQUEST has no timeout. Only the removal of the asked node ends the wait (section 5).
+
+**Termination detection** (`internal/node/termination.go`)
+- Every HEARTBEAT carries the sender's `Pending` and `Processed` counters, and `N` while it has boards.
+- The leader keeps the last two reports per member. When every member reported Pending 0 with unchanged Processed twice in a row, the leader is idle itself, no snapshot is running and at least `terminationCheckBeats (2) × heartbeat` = 2 s passed since the last one, it starts a snapshot (`SNAPSHOT_START … auto=true`).
+- When that snapshot becomes the last complete one and has no boards at the nodes or in the channels, the leader logs `TERMINATION_DETECTED` (lc, snapshot, epoch, solutions). A new leader checks its last complete snapshot right after the election.
+- From then on every HEARTBEAT_ACK carries `Terminated` and the total; the other nodes log `COMPUTATION_TERMINATED`. A terminated node sends no WORK_REQUEST. `/status` shows `terminated` and `totalSolutions`.
+- A new computation (boards in a TASK, a heartbeat with Pending > 0, `/compute`, or an ACK without Terminated) logs `COMPUTATION_RESUMED`: an idle node resets its counters and forgets the snapshots of the ended computation, so a failure never rolls back into it.
+
+**Collector process** (`cmd/collector/main.go`)
+- Groups `SNAPSHOT_RESULT`s by snapshot ID.
+- The node list to wait for comes from the first result's `Members`. Without members it uses `-topology`; failing that, the `-nodes` count.
+- Once all results are in, it logs `SNAPSHOT_REPORT` and `computation finished` or `computation running`.
+- Every 1 s it checks pending snapshots. A snapshot older than `-timeout` (30 s) is dropped with `SNAPSHOT_TIMEOUT`.
+- A duplicate result is logged with a Warn and overwrites the previous one (`main.go`).
+
+**Evaluation** (`collector.Evaluate`, `collector.go`): every field of `Report`:
+
+| Field | Meaning |
+|---|---|
+| `SnapshotID` | The snapshot ID. |
+| `Nodes` | Number of results. |
+| `Solutions` | Sum of the nodes' saved solutions + `Solutions` of the recorded channel messages. |
+| `Remaining` | Saved pending boards + boards in the recorded channel messages. |
+| `InChannels` | The part of `Remaining` that was in channels. |
+| `Total` | `Solutions` + for every remaining board `queens.CountSolutions(board, N)`. The collector solves the remaining boards itself. |
+| `Terminated` | `Remaining == 0`. |
+
+- `SNAPSHOT_REPORT` also logs `epoch`, the epoch of the first result (`cmd/collector/main.go`).
+
+**Keepers** (`rollback.go`)
+- Every node also sends its result to the first 2 members of the succession order: the leader and its successor.
+- A keeper stores a snapshot as `lastComplete` only if all of these hold:
+  - all members named in the first result have sent their part;
+  - no member of `epochMembers` is missing (`SNAPSHOT_REJECTED, members died before the rollback`);
+  - the members equal the keeper's current members, and all results named the same members (`SNAPSHOT_REJECTED, members changed`).
+- A partial snapshot is dropped after `partialTimeoutFactor (3) × failureTimeout` = 18 s.
+- `GET /snapshot/last` returns `lastComplete` on a keeper (see section 3).
+
+**Keeper replication** (`internal/node/keepersync.go`)
+- The leader remembers which nodes hold its `lastComplete` (the keepers when it became complete).
+- After every event and right after it became leader, the leader checks the current pair of keepers. A keeper that does not hold `lastComplete` gets a copy: `KEEPER_SYNC{SnapshotID, Epoch, Members = the pair, Parts}`; logs `KEEPER_SYNC_SENT`.
+- The receiver stores it as `lastComplete` if the ID is newer than its own and it is a keeper now, in its own view or in the leader's (`Members`): logs `KEEPER_SYNC_RECV`, otherwise `KEEPER_SYNC ignored`.
+- So two failures in a row (the leader, then the new leader; or the successor, then the leader) without a new snapshot still roll back to the last complete snapshot instead of restarting the computation.
+
+## 7. Logs
+
+**Where**
+- File: `logs/<id>.log`, with every `:` in the ID replaced by `_`, e.g. `logs/127.0.0.1_8081.log` (`internal/logging/logger.go`).
+- The collector writes to `logs/collector.log` (ID `collector`).
+- `logs` is relative to the process's working directory. It is created if missing. The file is opened in append mode.
+- Every line also goes to stdout (`logger.go`).
+
+**Level**
+- Info by default; Debug with `-v` (`logger.go`).
+
+**Line format**
+- slog TextHandler: `time=… level=… msg=… node=<id> key=value …` (`logger.go`).
+- Example:
+  ```
+  time=2026-12-05T15:16:46.967+01:00 level=INFO msg=START node=127.0.0.1:8081 lc=1 neighbors="[127.0.0.1:8082 127.0.0.1:8083]"
+  ```
+- `lc` is the Lamport clock (`internal/logging/clock.go`). Lines marked "no lc" in the tables do not have it.
+
+**Exceptions**
+- `dropping malformed message` uses the default slog logger, so it goes to stderr, not to the file (`internal/transport/rabbit.go`).
+- Under `run.sh`, stderr goes to `logs/<id>.err`.
+
+### Node events
+
+| msg | Level | Fields | Where |
+|---|---|---|---|
+| connecting to RabbitMQ | Info | lc=0, url (redacted) | cmd/node/main.go |
+| API listening | Info | lc, addr | cmd/node/main.go |
+| API failed | Error | lc, err | cmd/node/main.go |
+| API shutdown | Warn | lc, err | cmd/node/main.go |
+| compute not started | Warn | lc, err | cmd/node/main.go |
+| API request | Info | lc, method, path, status, duration | internal/api/middleware.go |
+| API panic | Error | lc, method, path, panic | internal/api/middleware.go |
+| API internal error | Error | lc, err | internal/api/errors.go |
+| DELAY_SET | Info | lc, oldSend, oldRecv, oldJitter, send, recv, jitter | internal/api/server.go |
+| START | Info | lc, neighbors | node.go |
+| STOP | Info | lc | node.go |
+| STOP transport closed | Error | lc | node.go |
+| LEFT | Info | lc | node.go |
+| SEND | Debug | lc, to, type | node.go |
+| SEND failed | Error | lc, to, type, err | node.go |
+| RECV | Debug | lc, from, type | node.go |
+| unknown message type | Warn | lc, from, type | node.go |
+| COMPUTE_START | Info | lc, n | app.go |
+| COMPUTE_START refused, computation in progress | Warn | lc, pending, computeN | app.go |
+| SOLUTION | Info | lc, board, total | app.go |
+| WORK_REQUEST ignored, sender is down | Warn | lc, from | app.go |
+| TASK_SENT | Info | lc, to, count | app.go |
+| TASK_RECV | Info | lc, from, count, solutions | app.go |
+| SNAPSHOT_START | Info | lc, snapshot, auto | snapshot.go |
+| SNAPSHOT_START refused, snapshot running | Warn | lc, snapshot | snapshot.go |
+| SNAPSHOT_START refused, old ID | Warn | lc, snapshot, last | snapshot.go |
+| STATE_SAVED | Info | lc, snapshot, pending, solutions, created, processed | snapshot.go |
+| MARK_SENT | Info | lc, snapshot, to | snapshot.go |
+| MARK_RECV | Info | lc, snapshot, from, first (and recorded when first=false) | snapshot.go |
+| MARK ignored, not a neighbor | Warn | lc, snapshot, from | snapshot.go |
+| MARK ignored, old snapshot | Warn | lc, snapshot, from | snapshot.go |
+| MARK ignored | Warn | lc, snapshot, running, from | snapshot.go |
+| RECORDED | Debug | lc, snapshot, channel, type | snapshot.go |
+| SNAPSHOT_DONE | Info | lc, snapshot | snapshot.go |
+| SNAPSHOT_ABORTED | Info | lc, snapshot, reason | snapshot.go |
+| SNAPSHOT_COMPLETE | Info | lc, snapshot, nodes, epoch | rollback.go |
+| SNAPSHOT_REJECTED, members died before the rollback | Warn | lc, snapshot, missing | rollback.go |
+| SNAPSHOT_REJECTED, members changed | Warn | lc, snapshot, snapshotMembers, members | rollback.go |
+| SNAPSHOT_INCOMPLETE dropped | Info | lc, snapshot, missing | rollback.go |
+| STALE_EPOCH | Debug | lc, from, type, epoch, current | rollback.go |
+| EPOCH_DEFERRED | Debug | lc, from, type, epoch, current | rollback.go |
+| ROLLBACK skipped, no computation | Info | lc | rollback.go |
+| ROLLBACK_START | Info | lc, epoch, snapshot, dead, boards, solutions, members | rollback.go |
+| ROLLBACK ignored, old epoch | Info | lc, epoch, current, from | rollback.go |
+| ROLLBACK_APPLIED | Info | lc, epoch, snapshot, pending, solutions, assigned | rollback.go |
+| ELECTION_START | Info | lc, asking | election.go |
+| ELECTION_SENT | Debug | lc, to | election.go |
+| LEADER_ELECTED | Info | lc, leader, members | election.go |
+| COORDINATOR timeout, new election | Info | lc | election.go |
+| OK_RECV | Info | lc, from | election.go |
+| COORDINATOR_RECV | Info | lc, from | election.go |
+| LEADER_CHANGED | Info | lc, leader, old | election.go |
+| LEADER_CHANGED | Info | lc, leader | membership.go |
+| LEADER_DOWN | Info | lc, leader |
+| TERMINATION_DETECTED | Info | lc, snapshot, epoch, solutions | termination.go |
+| COMPUTATION_TERMINATED | Info | lc, solutions | termination.go |
+| COMPUTATION_RESUMED | Info | lc, node / from / leader | termination.go |
+| KILLED | Info | lc, leader, neighbors | kill.go |
+| KILLED, message dropped | Debug | lc, dir (in/out), type | kill.go |
+| REVIVED | Info | lc, via | kill.go |
+| KEEPER_SYNC_SENT | Info | lc, to, snapshot, epoch | keepersync.go |
+| KEEPER_SYNC_RECV | Info | lc, from, snapshot, epoch, nodes | keepersync.go |
+| KEEPER_SYNC ignored | Info | lc, from, snapshot, own, keeper | keepersync.go | election.go |
+| NODE_DOWN / NODE_LEFT | Info | lc, node, members | membership.go |
+| NODE_LEFT (leaving leader about itself) | Info | lc, node, leader=true | leave.go |
+| NODE_UP | Info | lc, node, members | membership.go |
+| HEARTBEAT ignored, not the leader | Warn | lc, from, leader | membership.go |
+| NODE_DOWN about myself ignored | Warn | lc, from | membership.go |
+| NEIGHBOR_DOWN | Info | lc, node | repair.go |
+| EDGE_ADDED | Info | lc, with, reason, hub | repair.go |
+| EDGE_ADDED | Info | lc, with, reason=join | join.go |
+| TOPOLOGY | Info | lc, neighbors | repair.go |
+| WORK_REQUEST lost, will ask another neighbor | Info | lc, to | repair.go |
+| JOIN_SENT | Info | lc, to, via | join.go |
+| JOINING, message dropped | Debug | lc, from, type | join.go |
+| JOIN retry later, election running | Info | lc, via | join.go |
+| NODE_JOINED | Info | lc, node, neighbors, members | join.go |
+| JOINED | Info | lc, leader, neighbors, epoch, n | join.go |
+| LEAVE_START | Info | lc, neighbors, leader | leave.go |
+| WORK_HANDED_OVER | Info | lc, to, boards, solutions | leave.go |
+| TASK_FORWARDED | Info | lc, from, to, boards, solutions | leave.go |
+| TASK dropped, no heir | Warn | lc, from, boards | leave.go |
+| LEAVE_ACK | Info | lc, from | leave.go |
+| LEAVING, message ignored | Debug | lc, from, type | leave.go |
+| delayed send failed | Error | lc, to, type, err | transport/delay.go |
+| delay transport closed, dropped unsent messages | Warn | lc, count | transport/delay.go |
+| dropping malformed message | Warn | err, body; no lc, default logger | transport/rabbit.go |
+
+### Collector events (`cmd/collector/main.go`)
+
+| msg | Level | Fields | Line |
+|---|---|---|---|
+| connecting to RabbitMQ | Info | lc=0, url (redacted) | 95 |
+| COLLECTOR_START | Info | lc, nodes | 116 |
+| unexpected message | Warn | lc, from, type | 125 |
+| duplicate result | Warn | lc, snapshot, node | 141 |
+| RESULT_RECV | Debug | lc, snapshot, node, have, want | 144 |
+| SNAPSHOT_TIMEOUT | Warn | lc, snapshot, have, missing | 156 |
+| COLLECTOR_STOP | Info | lc | 162 |
+| SNAPSHOT_REPORT | Info | lc, snapshot, epoch, nodes, solutions, remaining, inChannels, total, terminated | 170 |
+| computation finished | Info | lc, snapshot, solutions | 174 |
+| computation running | Info | lc, snapshot, found, expectedTotal | 176 |
+
+## 8. Delays
+
+**`POST /setDelay`**
+- Query parameters `send`, `recv` and `jitter`, each a Go duration such as `200ms`.
+- A missing parameter keeps its current value. Invalid, negative or over the CheckDelays limit → 400, and nothing changes (`internal/api/errors.go`, `server.go`). The same limit is checked for the startup flags `-send-delay`, `-recv-delay`, `-jitter`.
+- A demo with one node delayed by 1000 ms works: `POST /setDelay?send=1000ms` (see `scripts/delay_demo.sh`).
+- Applies only to this node's transport (`DelayTransport`), which `cmd/node` always wraps around RabbitMQ (`cmd/node/main.go`).
+- The response and `/status` show the values as strings.
+
+**What each value does**
+- `send` delays every outgoing message, `recv` every incoming one (`internal/transport/delay.go`).
+- `jitter` adds a random `[0, jitter)` separately to each of them (`delay.go`).
+- It applies to all messages: heartbeats, election, collector results.
+- Each message gets its own due time, never earlier than the previous message to the same receiver, so FIFO order is kept (`delay.go`).
+
+**CheckDelays rule** (`internal/node/membership.go`)
+- With `d = send + recv + jitter`, both of these must hold, so `d < 1.5 s`:
+  - `2 × d < electionTimeout`;
+  - `heartbeatInterval + 2 × d < failureTimeout`.
+- Checked both by `/setDelay` and by the startup flags (`cmd/node/main.go`).
+
+**Defaults**
+- All 0: the flags default to `0` and `NewDelay` starts with no delays.
+
+**Timing constants**, the same on all nodes and not configurable (`membership.go`, `node.go`):
+
+| Constant | Value |
+|---|---|
+| heartbeat interval | 1 s |
+| failure timeout | 6 s |
+| election timeout | 3 s |
+| step interval | 500 ms |
+
+## 9. Tests
+
+**Running them**
+- `go test ./...`
+- With the race detector: `go test -race ./...`. It needs cgo, so a C compiler (gcc).
+- CI runs `gofmt -l cmd internal` (must print nothing), `go vet ./...` and `go test -race -count=3 ./...` (`.gitlab-ci.yml`).
+- One test: `go test -run TestRollback ./internal/node`.
+- No test needs RabbitMQ. They use the in-memory transport (`internal/transport/memory.go`), some with `DelayTransport`.
+- Node tests use heartbeat 10 ms, failure timeout 60 ms, election 40 ms (`internal/node/membership_test.go`) and a step of 1 ms. `TestSlowNode` uses the real timing (1 s, 6 s, 3 s).
+- Packages without tests: `internal/logging`, `internal/collector`, `cmd/*`. `rabbit.go` has no test.
+
+**Test files**
+
+`internal/api/server_test.go`: every endpoint's success and error codes.
+- TestStatus, TestStatusHasDelays;
+- TestCompute: 400 and 409; TestComputeRefusedWhileRunning: 409 on an idle node that knows of a running computation, the total is still 92;
+- TestSnapshot, TestSnapshotOld (also the next free ID without `id`);
+- TestLastSnapshot (keepers answer 200 with total 92, another node NOT_KEEPER naming the leader, NO_SNAPSHOT after a new computation), TestLastSnapshotNone;
+- TestKillRevive (409 KILLED / NOT_KILLED, killed in /status, revive via the former neighbor or the given via), TestReviveNoVia (400);
+- TestJoin: 400 and ALREADY_MEMBER;
+- TestJoinTimeout: 504;
+- TestLeave: 202, then 409;
+- TestNotFound, TestNodeStopped (503);
+- TestPanicRecovered: 500, and the server keeps working;
+- TestSetDelay, TestSetDelayBadInput (a bad request changes nothing), TestSetDelayLimit (1499 ms passes, 1500 ms is rejected).
+
+`internal/api/openapi_test.go`: TestOpenAPIRoutes (routes of `server.go` = paths of `docs/openapi.yaml`), TestOpenAPIStatusFields (`/status` fields = the Status schema).
+
+`internal/node/`:
+
+| File | What it checks |
+|---|---|
+| `app_test.go` | `processTask` (children, last board, solution, whole tree = 92 for N = 8); `onWorkRequest` (gives the first half; empty TASK with < 2 boards); `onTask`. |
+| `compute_test.go` | TestDistributedCompute: 5 nodes with random delays find 92 solutions. |
+| `delay_test.go` | TestSnapshotsWithDelays: Ring(5) with DelayTransport; snapshots catch boards in channels and count 92. TestCheckDelays: just under 1.5 s passes, at the limit is rejected. TestSlowNode: ring5 and mesh5 with the real timing, one node with send 1000 ms or 600 + 400 + 200 ms: no NODE_DOWN or LEADER_DOWN, no election after the start, a snapshot catches boards in channels, termination with 92. |
+| `errors_test.go` | Errors of StartCompute and StartSnapshot (running, old ID); calls on a stopped node. |
+| `membership_test.go` | On ring5, mesh5 and tree7: election at start, node down, leader down, leader and successor down, old leader restarts and takes over again, concurrent elections, single node is its own leader and sends nothing, computation alongside elections, no false failures at the CheckDelays limit. |
+| `repair_test.go` | TestRepair (7 cases: tree root, inner node, leaf; line middle; ring; mesh; root + child), then a snapshot over all live nodes; tree root repair edges; a WORK_REQUEST to a dead node does not block; a snapshot is aborted when a node dies and the next one passes. |
+| `topologies_test.go` | TestTopologies: N = 8 plus repeated snapshots on single, pair, line5, ring5, mesh5, tree7 (from root and from a leaf), seeds 1 and 2. |
+| `rollback_test.go` | TestRollback: 5 scenarios (node, leader, two in sequence, two at once, no snapshot) × tree7, ring5, mesh5 with 2 ms + 2 ms delays. Every snapshot = 92; at the end the live nodes hold 92 solutions. TestSnapshotCompleteAtDelayLimit: Tree(7,2) at the CheckDelays limit stores `lastComplete`. |
+| `join_test.go` | Join before the computation (2 neighbors including via, gets work, 92, epoch 0); join during the computation; restart with `-join` after a failure (same epoch, its WORK_REQUESTs get answers); a joining node with a smaller ID does not become leader and goes last in the order. |
+| `termination_test.go` | Termination on ring5, mesh5, tree7 (also with delays): detected once by the leader with 92, at most 2 automatic snapshots, WORK_REQUESTs stop. After a rollback; leader dies right after the detection; join after the termination; second computation; backoff of an idle node; a failure in a second computation never rolls back to a snapshot of the first. |
+| `kill_test.go` | Kill a node and the leader during the computation: the killed node sends nothing and answers Status, rollback, revive rejoins with 2 neighbors, 92. Revive before the failure is detected: the leader removes and re-adds the node (NODE_DOWN, rollback), 92. |
+| `keepersync_test.go` | On ring5, mesh5, tree7: the leader and then the new leader die, or the successor and then the leader, with no new snapshot: the new keeper got KEEPER_SYNC and the second rollback uses the old snapshot, 92. |
+| `leave_test.go` | TestLeave (ring5, mesh5, tree7 leaf, inner node and leader, ring5 leader): graph repaired, no rollback (epoch 0), 92. A failure after a leave rolls back correctly. A leave during a snapshot aborts it, and the next snapshot passes. |
+
+Other packages:
+- `internal/queens/queens_test.go`: Valid, Children (copies, no shared memory), CountSolutions (also from a partial board).
+- `internal/topology/topology_test.go`: generators, tree shape, Validate errors, Load.
+- `internal/transport/delay_test.go`: FIFO, Send does not block, delay applied, change at runtime, Close does not hang, delays do not limit throughput.
+- `internal/transport/memory_test.go`: FIFO with random delays, Close.
+
+## 10. Running on 3 machines
+
+**REST address**
+- `":" + port` from `-id`, i.e. all interfaces (`cmd/node/main.go`). `-listen` overrides it.
+
+**Node ID**
+- Exactly the `-id` string. It is not derived from the machine's address. The code never connects to the host in the ID.
+- The ID is used as the RabbitMQ queue name `node.<id>`, in messages and in the log file name.
+- The host part matters only for people and scripts: `run.sh` prints `curl http://<id>/…`. So the ID should be `<reachable IP>:<REST port>`, and it must be unique.
+- Not found: any check that the ID matches the machine.
+
+**RabbitMQ**
+- Host and credentials come only from `AMQP_URL` on every machine. The same URL can be used everywhere, pointing to the RabbitMQ host.
+- In `docker-compose.yml` RabbitMQ publishes 5672 (AMQP) and 15672 (management UI) on the host where it runs.
+- The user comes from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` in that machine's `.env`.
+
+**Topology files**
+- Every node reads its own copy of `-topology`, so each machine needs the same file.
+- The files in `topologies/` and `gentopo` use one host for all nodes (`cmd/gentopo/main.go`). A file with 3 different hosts has to be written or edited by hand.
+- Alternative: start one node with a topology and add the others with `-join <ID of a running node>`.
+
+**Scripts**
+- `run.sh` starts the collector and all nodes of a topology on one machine. A script for several machines: not found. The demo scripts take any node IDs and only use REST, but their log checks read `logs/` of the machine they run on.
+- Start exactly one collector, on any machine with `AMQP_URL`. Logs stay on each machine in `logs/`.
+
+**Other things that must be the same everywhere**
+- The same build: the timing constants are compiled in (section 8).
+- No clock synchronization is needed: timeouts use only the local clock, and log ordering uses the Lamport `lc`.
+- Network: each node's REST port must be reachable from wherever curl runs. AMQP port 5672 on the RabbitMQ host must be reachable from all machines.
