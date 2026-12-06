@@ -32,30 +32,46 @@ func New(n *node.Node, log *slog.Logger, delays Delayer) *Server {
 	return &Server{node: n, log: log, delays: delays, joinTimeout: node.JoinTimeout}
 }
 
+// route is one endpoint: "METHOD /path" and its handler.
+type route struct {
+	pattern string
+	handler http.HandlerFunc
+}
+
+// routes returns every endpoint of the API. docs/openapi.yaml describes
+// the same ones (TestOpenAPIRoutes).
+func (s *Server) routes() []route {
+	return []route{
+		// Node state.
+		{"GET /status", s.status},
+
+		// Computation.
+		{"POST /compute", s.compute},
+
+		// Snapshot.
+		{"POST /snapshot", s.snapshot},
+		{"GET /snapshot/last", s.lastSnapshot},
+
+		// Testing concurrent situations.
+		{"POST /setDelay", s.setDelay},
+
+		// Topology.
+		{"POST /join", s.join},
+		{"POST /leave", s.leave},
+
+		// Simulated crash and return.
+		{"POST /kill", s.kill},
+		{"POST /revive", s.revive},
+	}
+}
+
 // Handler returns the HTTP handler with all routes, wrapped in the
 // logging and panic-recovery middleware.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-
-	// Node state.
-	mux.HandleFunc("GET /status", s.status)
-
-	// Computation.
-	mux.HandleFunc("POST /compute", s.compute)
-
-	// Snapshot.
-	mux.HandleFunc("POST /snapshot", s.snapshot)
-	mux.HandleFunc("GET /snapshot/last", s.lastSnapshot)
-
-	// Testing concurrent situations.
-	mux.HandleFunc("POST /setDelay", s.setDelay)
-
-	// Topology.
-	mux.HandleFunc("POST /join", s.join)
-	mux.HandleFunc("POST /leave", s.leave)
-	mux.HandleFunc("POST /kill", s.kill)
-	mux.HandleFunc("POST /revive", s.revive)
-
+	for _, r := range s.routes() {
+		mux.HandleFunc(r.pattern, r.handler)
+	}
 	// Everything else, registered last.
 	mux.HandleFunc("/", s.notFound)
 

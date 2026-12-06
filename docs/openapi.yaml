@@ -1,0 +1,807 @@
+openapi: 3.1.0
+info:
+  title: Chandy-Lamport node REST API
+  version: 1.0.0
+  description: |
+    REST API of one node of the distributed n-queens computation with
+    Chandy-Lamport snapshots (internal/api). Every node serves it on the
+    port of its ID (e.g. ID 10.0.0.5:8081 listens on :8081), or on -listen.
+
+    Every response is JSON. Every error has the body
+    {"error": {"code": "...", "message": "..."}} (schema Error).
+
+    Every request to a path or method not listed here (e.g. GET /compute)
+    gets 404 NOT_FOUND. A panic in a handler gives 500 INTERNAL. An
+    endpoint that talks to the node's event loop answers 503 NODE_STOPPED
+    after the node has stopped (Run ended, e.g. after POST /leave).
+
+    The timing is fixed: heartbeat 1 s, failure timeout 6 s, election
+    timeout 3 s, POST /join waits at most 15 s.
+servers:
+  - url: http://localhost:8081
+    description: a node started with -listen :8081 or an ID with port 8081
+
+paths:
+  /status:
+    get:
+      summary: State of the node
+      description: Read in the node's event loop, plus the message delays of its transport.
+      operationId: getStatus
+      responses:
+        "200":
+          description: The node's state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+              example:
+                id: "10.0.0.5:8081"
+                neighbors: ["10.0.0.6:8081", "10.0.0.9:8081"]
+                clock: 1532
+                n: 8
+                pending: 14
+                solutions: 21
+                waitingForWork: false
+                snapshotActive: false
+                snapshotId: 0
+                lastSnapshotId: 3
+                leader: "10.0.0.5:8081"
+                isLeader: true
+                members: ["10.0.0.5:8081", "10.0.0.6:8081", "10.0.0.7:8081", "10.0.0.8:8081", "10.0.0.9:8081"]
+                electing: false
+                waitingCoordinator: false
+                heartbeatInterval: 1s
+                failureTimeout: 6s
+                graph:
+                  "10.0.0.5:8081": ["10.0.0.6:8081", "10.0.0.9:8081"]
+                  "10.0.0.6:8081": ["10.0.0.5:8081", "10.0.0.7:8081"]
+                  "10.0.0.7:8081": ["10.0.0.6:8081", "10.0.0.8:8081"]
+                  "10.0.0.8:8081": ["10.0.0.7:8081", "10.0.0.9:8081"]
+                  "10.0.0.9:8081": ["10.0.0.8:8081", "10.0.0.5:8081"]
+                lastSnapshotAborted: 0
+                epoch: 0
+                lastCompleteSnapshotId: 3
+                leaving: false
+                joining: false
+                order: ["10.0.0.5:8081", "10.0.0.6:8081", "10.0.0.7:8081", "10.0.0.8:8081", "10.0.0.9:8081"]
+                terminated: false
+                totalSolutions: 0
+                killed: false
+                delays:
+                  send: 0s
+                  recv: 0s
+                  jitter: 0s
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/NodeStopped"
+
+  /compute:
+    post:
+      summary: Start the n-queens computation
+      description: |
+        Starts the computation of n-queens for board size n with a single
+        empty board on this node; the other nodes get boards by work
+        requests. Refused while this node has boards or knows of a
+        computation that has not terminated.
+      operationId: startCompute
+      parameters:
+        - name: n
+          in: query
+          required: true
+          description: Board size.
+          schema:
+            type: integer
+            minimum: 1
+          example: 8
+      responses:
+        "200":
+          description: The computation started.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [started, n]
+                properties:
+                  started:
+                    type: boolean
+                    const: true
+                  n:
+                    type: integer
+                    description: The board size.
+              example:
+                started: true
+                n: 8
+        "400":
+          description: n is missing or not a positive integer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: BAD_REQUEST
+                  message: query parameter n must be a positive integer
+        "409":
+          description: A computation is running, or the node is killed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                COMPUTE_RUNNING:
+                  value:
+                    error:
+                      code: COMPUTE_RUNNING
+                      message: computation already running
+                KILLED:
+                  $ref: "#/components/examples/Killed"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/NodeStopped"
+
+  /snapshot:
+    post:
+      summary: Start a Chandy-Lamport snapshot
+      description: |
+        Starts a snapshot with this node as the initiator. Without id the
+        node takes the next free ID (newer than every snapshot it knows).
+        The results go to the collector; the answer does not wait for them.
+      operationId: startSnapshot
+      parameters:
+        - name: id
+          in: query
+          required: false
+          description: Snapshot ID; must be newer than the last snapshot this node knows. Given but empty is an error.
+          schema:
+            type: integer
+            minimum: 1
+          example: 3
+      responses:
+        "202":
+          description: The snapshot started.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [started, snapshot]
+                properties:
+                  started:
+                    type: boolean
+                    const: true
+                  snapshot:
+                    type: integer
+                    description: The snapshot ID (the given one, or the one the node chose).
+              example:
+                started: true
+                snapshot: 3
+        "400":
+          description: id is given but not a positive integer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: BAD_REQUEST
+                  message: query parameter id must be a positive integer
+        "409":
+          description: A snapshot is running on this node, the id is not newer than the last one, or the node is killed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                SNAPSHOT_RUNNING:
+                  value:
+                    error:
+                      code: SNAPSHOT_RUNNING
+                      message: snapshot already running
+                SNAPSHOT_OLD:
+                  value:
+                    error:
+                      code: SNAPSHOT_OLD
+                      message: snapshot id is not newer than the last one
+                KILLED:
+                  $ref: "#/components/examples/Killed"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/NodeStopped"
+
+  /snapshot/last:
+    get:
+      summary: Last complete snapshot (keepers only)
+      description: |
+        The last complete snapshot that this node keeps, evaluated like the
+        collector does, with every node's part. Only the keepers (the
+        leader and its successor) hold one. A new computation forgets it.
+      operationId: getLastSnapshot
+      responses:
+        "200":
+          description: The last complete snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LastSnapshot"
+              example:
+                id: 4
+                epoch: 0
+                report:
+                  solutions: 31
+                  remaining: 52
+                  inChannels: 6
+                  total: 92
+                  terminated: false
+                nodes:
+                  - {node: "10.0.0.5:8081", pending: 20, solutions: 12, inChannels: 0}
+                  - {node: "10.0.0.6:8081", pending: 14, solutions: 9, inChannels: 6}
+                  - {node: "10.0.0.7:8081", pending: 12, solutions: 10, inChannels: 0}
+        "404":
+          description: This node keeps no complete snapshot of the current computation, or is not a keeper (the message names the leader to ask).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                NO_SNAPSHOT:
+                  value:
+                    error:
+                      code: NO_SNAPSHOT
+                      message: no complete snapshot of the current computation yet
+                NOT_KEEPER:
+                  value:
+                    error:
+                      code: NOT_KEEPER
+                      message: this node does not keep snapshots, ask the leader 10.0.0.5:8081
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/NodeStopped"
+
+  /setDelay:
+    post:
+      summary: Change the message delays
+      description: |
+        Changes the delays of this node's transport, to create concurrent
+        situations (messages in channels during a snapshot). Every sent
+        message waits send + a random part of jitter, every received one
+        recv + a random part of jitter; the order of messages is kept. A
+        missing parameter keeps its current value. send + recv + jitter
+        must be under 1.5 s (2 × it < election timeout 3 s and heartbeat
+        1 s + 2 × it < failure timeout 6 s), otherwise the request is
+        rejected and nothing changes.
+      operationId: setDelay
+      parameters:
+        - name: send
+          in: query
+          required: false
+          description: Delay of every sent message, a Go duration such as 200ms or 1s (0 needs no unit).
+          schema:
+            $ref: "#/components/schemas/Duration"
+          example: 1s
+        - name: recv
+          in: query
+          required: false
+          description: Delay of every received message.
+          schema:
+            $ref: "#/components/schemas/Duration"
+          example: 0s
+        - name: jitter
+          in: query
+          required: false
+          description: Random extra delay up to this value, added to both.
+          schema:
+            $ref: "#/components/schemas/Duration"
+          example: 200ms
+      responses:
+        "200":
+          description: The delays now in use.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Delays"
+              example:
+                send: 1s
+                recv: 0s
+                jitter: 200ms
+        "400":
+          description: A parameter is not a non-negative duration, or the delays are too large.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                badDuration:
+                  value:
+                    error:
+                      code: BAD_REQUEST
+                      message: query parameter send must be a non-negative duration, e.g. 200ms
+                tooLarge:
+                  value:
+                    error:
+                      code: BAD_REQUEST
+                      message: "delays too large: send + recv + jitter = 1.5s must be under 1.5s (2 × it < electionTimeout 3s and heartbeatInterval 1s + 2 × it < failureTimeout 6s), otherwise they cause false failure detections"
+        "500":
+          $ref: "#/components/responses/Internal"
+
+  /join:
+    post:
+      summary: Join a running system
+      description: |
+        A lone node (it knows no other member) joins a running system
+        through the node via. The leader chooses its neighbors. The answer
+        comes after the leader's JOIN_ACK, at most 15 s.
+      operationId: join
+      parameters:
+        - $ref: "#/components/parameters/ViaRequired"
+      responses:
+        "200":
+          description: The leader accepted the node.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [joined, via]
+                properties:
+                  joined:
+                    type: boolean
+                    const: true
+                  via:
+                    type: string
+                    description: The node joined through.
+              example:
+                joined: true
+                via: "10.0.0.5:8081"
+        "400":
+          description: via is missing.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: BAD_REQUEST
+                  message: query parameter via is required
+        "409":
+          description: The node is already part of a system, is leaving, or is killed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                ALREADY_MEMBER:
+                  value:
+                    error:
+                      code: ALREADY_MEMBER
+                      message: node is already part of a system
+                LEAVING:
+                  $ref: "#/components/examples/Leaving"
+                KILLED:
+                  $ref: "#/components/examples/Killed"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/NodeStopped"
+        "504":
+          description: No JOIN_ACK within 15 s. The node keeps trying.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: JOIN_TIMEOUT
+                  message: join did not finish in time
+
+  /leave:
+    post:
+      summary: Leave the system gracefully
+      description: |
+        The node hands its boards and solutions to a neighbor, tells the
+        leader and stops by itself (failure timeout after the leader's
+        answer). No rollback follows.
+      operationId: leave
+      responses:
+        "202":
+          description: Leaving started.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [leaving]
+                properties:
+                  leaving:
+                    type: boolean
+                    const: true
+              example:
+                leaving: true
+        "409":
+          description: The node is already leaving, or is killed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                LEAVING:
+                  $ref: "#/components/examples/Leaving"
+                KILLED:
+                  $ref: "#/components/examples/Killed"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/NodeStopped"
+
+  /kill:
+    post:
+      summary: Simulate a crash
+      description: |
+        Cuts the node off from the other nodes without telling anyone:
+        outgoing messages are dropped, incoming ones are consumed and
+        dropped, and the node does no work, heartbeats, elections, joins
+        or leaves. The process and this API keep running; GET /status
+        shows killed true. The other nodes detect a failure. To stop the
+        process, use Ctrl+C or its PID.
+      operationId: kill
+      responses:
+        "200":
+          description: The node is cut off.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [killed]
+                properties:
+                  killed:
+                    type: boolean
+                    const: true
+              example:
+                killed: true
+        "409":
+          description: The node is already killed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                KILLED:
+                  $ref: "#/components/examples/Killed"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/NodeStopped"
+
+  /revive:
+    post:
+      summary: Bring a killed node back
+      description: |
+        Restores the communication of a killed node, clears its state like
+        a restart (computation, snapshots, termination, members) and joins
+        the system again through via, or without via through the last
+        leader it knew, else its first former neighbor. The answer does not
+        wait for the join; GET /status shows joining until it ends. Before
+        the others detected the failure, the leader removes the node as
+        failed (rollback) and adds it again; after it, this is an ordinary
+        join. A revived node is last in the succession order.
+      operationId: revive
+      parameters:
+        - name: via
+          in: query
+          required: false
+          description: ID of the node to join through.
+          schema:
+            type: string
+            minLength: 1
+          example: "10.0.0.5:8081"
+      responses:
+        "202":
+          description: Communication restored, join started.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revived, via]
+                properties:
+                  revived:
+                    type: boolean
+                    const: true
+                  via:
+                    type: string
+                    description: The node the join goes through.
+              example:
+                revived: true
+                via: "10.0.0.5:8081"
+        "400":
+          description: No via given and the node knows no leader or former neighbor, or via is the node itself. The node stays killed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: BAD_REQUEST
+                  message: no node to join through, give via
+        "409":
+          description: The node is not killed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: NOT_KILLED
+                  message: node is not killed
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/NodeStopped"
+
+components:
+  parameters:
+    ViaRequired:
+      name: via
+      in: query
+      required: true
+      description: ID of a node of the running system.
+      schema:
+        type: string
+        minLength: 1
+      example: "10.0.0.5:8081"
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Stable error code; the HTTP status is fixed per code.
+              enum:
+                - BAD_REQUEST      # 400
+                - NOT_FOUND        # 404
+                - NO_SNAPSHOT      # 404
+                - NOT_KEEPER       # 404
+                - COMPUTE_RUNNING  # 409
+                - SNAPSHOT_RUNNING # 409
+                - SNAPSHOT_OLD     # 409
+                - ALREADY_MEMBER   # 409
+                - LEAVING          # 409
+                - KILLED           # 409
+                - NOT_KILLED       # 409
+                - INTERNAL         # 500
+                - NODE_STOPPED     # 503
+                - JOIN_TIMEOUT     # 504
+            message:
+              type: string
+              description: Human-readable description.
+
+    Duration:
+      type: string
+      description: Non-negative Go duration (time.ParseDuration), with a unit, e.g. 200ms, 1s, 1.5s.
+      pattern: "^[+]?(0|([0-9]*[.]?[0-9]*(ns|us|µs|μs|ms|s|m|h))+)$"
+
+    Delays:
+      type: object
+      description: Message delays of the node's transport, as Go durations.
+      required: [send, recv, jitter]
+      properties:
+        send:
+          type: string
+          description: Delay of every sent message.
+        recv:
+          type: string
+          description: Delay of every received message.
+        jitter:
+          type: string
+          description: Random extra delay up to this value, added to both.
+
+    LastSnapshot:
+      type: object
+      required: [id, epoch, report, nodes]
+      properties:
+        id:
+          type: integer
+          description: Snapshot ID.
+        epoch:
+          type: integer
+          description: Epoch the snapshot was taken in.
+        report:
+          type: object
+          description: Evaluation of the snapshot (collector.Evaluate).
+          required: [solutions, remaining, inChannels, total, terminated]
+          properties:
+            solutions:
+              type: integer
+              description: Solutions found so far.
+            remaining:
+              type: integer
+              description: Boards not processed yet, at the nodes or in channels.
+            inChannels:
+              type: integer
+              description: Of remaining, boards that were in channels.
+            total:
+              type: integer
+              description: Solutions plus the solutions still reachable from remaining.
+            terminated:
+              type: boolean
+              description: No work left anywhere.
+        nodes:
+          type: array
+          description: Every node's part, sorted by node ID.
+          items:
+            type: object
+            required: [node, pending, solutions, inChannels]
+            properties:
+              node:
+                type: string
+                description: Node ID.
+              pending:
+                type: integer
+                description: Boards waiting at the node.
+              solutions:
+                type: integer
+                description: Solutions the node held.
+              inChannels:
+                type: integer
+                description: Boards recorded in its incoming channels.
+
+    Status:
+      type: object
+      required:
+        - id
+        - neighbors
+        - clock
+        - n
+        - pending
+        - solutions
+        - waitingForWork
+        - snapshotActive
+        - snapshotId
+        - lastSnapshotId
+        - leader
+        - isLeader
+        - members
+        - electing
+        - waitingCoordinator
+        - heartbeatInterval
+        - failureTimeout
+        - graph
+        - lastSnapshotAborted
+        - epoch
+        - lastCompleteSnapshotId
+        - leaving
+        - joining
+        - order
+        - terminated
+        - totalSolutions
+        - killed
+        - delays
+      properties:
+        id:
+          type: string
+          description: The node's ID.
+        neighbors:
+          type: array
+          items: {type: string}
+          description: The node's neighbors, sorted.
+        clock:
+          type: integer
+          description: Lamport logical time.
+        n:
+          type: integer
+          description: Board size of the node's computation, 0 if none.
+        pending:
+          type: integer
+          description: Boards waiting to be processed on this node.
+        solutions:
+          type: integer
+          description: Solutions this node holds.
+        waitingForWork:
+          type: boolean
+          description: A WORK_REQUEST is out, no answer yet.
+        snapshotActive:
+          type: boolean
+          description: A snapshot is running on this node.
+        snapshotId:
+          type: integer
+          description: ID of the running snapshot, 0 if none.
+        lastSnapshotId:
+          type: integer
+          description: ID of the last finished or aborted snapshot.
+        leader:
+          type: string
+          description: Current leader, "" during an election.
+        isLeader:
+          type: boolean
+          description: This node is the leader.
+        members:
+          type: array
+          items: {type: string}
+          description: Live nodes as this node knows them, sorted.
+        electing:
+          type: boolean
+          description: ELECTION sent, waiting for OK.
+        waitingCoordinator:
+          type: boolean
+          description: Got OK, waiting for COORDINATOR.
+        heartbeatInterval:
+          type: string
+          description: Heartbeat interval, for information, e.g. "1s".
+        failureTimeout:
+          type: string
+          description: Silence after which a node is considered dead, e.g. "6s".
+        graph:
+          type: object
+          description: This node's copy of the graph of live nodes (node -> its neighbors).
+          additionalProperties:
+            type: [array, "null"]
+            items: {type: string}
+        lastSnapshotAborted:
+          type: integer
+          description: ID of the last aborted snapshot, 0 if none.
+        epoch:
+          type: integer
+          description: Raised by every rollback.
+        lastCompleteSnapshotId:
+          type: integer
+          description: Leader and successor - last snapshot with all results, 0 if none.
+        leaving:
+          type: boolean
+          description: POST /leave received, the node ends soon.
+        joining:
+          type: boolean
+          description: JOIN sent, no JOIN_ACK yet.
+        order:
+          type: array
+          items: {type: string}
+          description: Succession order - who becomes leader after whom.
+        terminated:
+          type: boolean
+          description: The computation has ended (detected by the leader).
+        totalSolutions:
+          type: integer
+          description: All solutions of the ended computation, 0 before.
+        killed:
+          type: boolean
+          description: POST /kill - cut off from the other nodes until POST /revive.
+        delays:
+          $ref: "#/components/schemas/Delays"
+
+  examples:
+    Killed:
+      value:
+        error:
+          code: KILLED
+          message: node is killed, call /revive first
+    Leaving:
+      value:
+        error:
+          code: LEAVING
+          message: node is leaving
+
+  responses:
+    Internal:
+      description: Unexpected error or a panic in the handler; the details are only in the node's log.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: INTERNAL
+              message: internal error
+    NodeStopped:
+      description: The node's event loop has stopped.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: NODE_STOPPED
+              message: node stopped
