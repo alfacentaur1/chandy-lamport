@@ -22,6 +22,9 @@ type AppState struct {
 // It returns ErrComputeRunning while this node still has work or knows
 // of a computation that has not terminated.
 func (n *Node) startCompute(size int) error {
+	if n.killed {
+		return ErrKilled
+	}
 	if len(n.app.Pending) > 0 || (n.computeN > 0 && !n.term.terminated) {
 		n.log.Warn("COMPUTE_START refused, computation in progress", "lc", n.clock.Now(),
 			"pending", len(n.app.Pending), "computeN", n.computeN)
@@ -58,8 +61,8 @@ func (n *Node) StartCompute(size int) error {
 
 // step processes one board, or asks a neighbor for work if there is none.
 func (n *Node) step() {
-	if n.leaving {
-		return // takes no new work
+	if n.killed || n.leaving {
+		return // cut off, or takes no new work
 	}
 	if len(n.app.Pending) > 0 {
 		n.processTask()

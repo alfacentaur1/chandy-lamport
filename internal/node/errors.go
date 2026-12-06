@@ -12,4 +12,7 @@ var (
 	ErrAlreadyMember   = errors.New("node is already part of a system")
 	ErrJoinTimeout     = errors.New("join did not finish in time")
 	ErrLeaving         = errors.New("node is leaving")
+	ErrKilled          = errors.New("node is killed, call /revive first")
+	ErrNotKilled       = errors.New("node is not killed")
+	ErrNoVia           = errors.New("no node to join through, give via")
 )

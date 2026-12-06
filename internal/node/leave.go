@@ -34,6 +34,9 @@ func (n *Node) Leave() error {
 
 // startLeave hands the work over and tells the leader.
 func (n *Node) startLeave() error {
+	if n.killed {
+		return ErrKilled
+	}
 	if n.leaving {
 		return ErrLeaving
 	}

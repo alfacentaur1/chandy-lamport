@@ -65,6 +65,9 @@ func (n *Node) sendMarks() {
 // startSnapshot starts snapshot id with this node as the initiator.
 // auto marks a snapshot started by termination detection.
 func (n *Node) startSnapshot(id int, auto bool) error {
+	if n.killed {
+		return ErrKilled
+	}
 	if n.snapshotActive() {
 		n.log.Warn("SNAPSHOT_START refused, snapshot running", "lc", n.clock.Now(), "snapshot", n.snap.id)
 		return ErrSnapshotRunning

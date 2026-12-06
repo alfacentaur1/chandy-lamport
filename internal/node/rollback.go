@@ -150,7 +150,7 @@ func (n *Node) markForRollback(dead string) {
 // rollbackIfNeeded starts a rollback on the leader after a member died.
 // Called by Run after every event.
 func (n *Node) rollbackIfNeeded() {
-	if n.needRollback && n.isLeader() {
+	if n.needRollback && n.isLeader() && !n.killed {
 		n.startRollback()
 	}
 }

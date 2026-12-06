@@ -31,6 +31,8 @@ type Status struct {
 
 	Terminated     bool `json:"terminated"`     // the computation has ended (detected by the leader)
 	TotalSolutions int  `json:"totalSolutions"` // all solutions of the ended computation, 0 before
+
+	Killed bool `json:"killed"` // POST /kill: cut off from the other nodes until /revive
 }
 
 // Status returns the node's current state. It reads the state inside
@@ -71,6 +73,8 @@ func (n *Node) Status() (Status, error) {
 
 			Terminated:     n.term.terminated,
 			TotalSolutions: n.term.total,
+
+			Killed: n.killed,
 		}
 	})
 	if !ok {

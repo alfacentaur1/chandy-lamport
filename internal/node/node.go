@@ -62,6 +62,8 @@ type Node struct {
 	exit       bool       // Run returns after the current event
 
 	term termination // termination detection and work request backoff (termination.go)
+
+	killed bool // POST /kill: no messages in or out, no ticks (kill.go)
 }
 
 // New creates a node with the given ID and neighbors. It does not
@@ -180,6 +182,9 @@ func (n *Node) Do(f func()) bool {
 // send stamps m with the node ID, the logical time and, for messages
 // that belong to an epoch, the current epoch, and sends it.
 func (n *Node) send(to string, m transport.Msg) {
+	if n.dropKilled(m, "out") {
+		return
+	}
 	m.From = n.ID
 	m.Clock = n.clock.Tick()
 	switch m.Type {
@@ -196,6 +201,9 @@ func (n *Node) send(to string, m transport.Msg) {
 
 // handle processes one received message.
 func (n *Node) handle(m transport.Msg) {
+	if n.dropKilled(m, "in") {
+		return // consumed, so nothing piles up in the queue
+	}
 	lc := n.clock.Update(m.Clock)
 	n.log.Debug("RECV", "lc", lc, "from", m.From, "type", m.Type)
 	n.dispatch(m)

@@ -59,6 +59,9 @@ func (n *Node) Join(via string, timeout time.Duration) error {
 // startJoin sends JOIN to via. A node that already knows other members
 // is part of a system and cannot join another one.
 func (n *Node) startJoin(via string) (chan struct{}, error) {
+	if n.killed {
+		return nil, ErrKilled
+	}
 	if n.joining != nil {
 		return n.joining.done, nil // already joining, wait for the same ACK
 	}

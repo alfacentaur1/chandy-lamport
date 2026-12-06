@@ -172,6 +172,9 @@ func (n *Node) startMembership() {
 
 // heartbeatTick runs on every heartbeat tick.
 func (n *Node) heartbeatTick() {
+	if n.killed {
+		return // no join, election, leave or termination work either
+	}
 	now := time.Now()
 	if n.leaving {
 		n.leaveTick(now)
