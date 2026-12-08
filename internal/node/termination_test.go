@@ -36,6 +36,7 @@ var watched = map[string]bool{
 	"LEADER_DOWN":            true,
 	"ELECTION_START":         true,
 	"NODE_JOINED":            true,
+	"JOIN_SENT":              true,
 	"KILLED":                 true,
 	"REVIVED":                true,
 	"KEEPER_SYNC_SENT":       true,
