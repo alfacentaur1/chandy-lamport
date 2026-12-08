@@ -63,7 +63,14 @@ func (n *Node) startJoin(via string) (chan struct{}, error) {
 		return nil, ErrKilled
 	}
 	if n.joining != nil {
-		return n.joining.done, nil // already joining, wait for the same ACK
+		// Already joining: wait for the same ACK. A different via
+		// replaces the old one (it may be dead, e.g. the last leader
+		// after /revive), and JOIN goes to it right away.
+		if via != n.joining.via {
+			n.joining.via = via
+			n.sendJoin(via)
+		}
+		return n.joining.done, nil
 	}
 	if len(n.mem.members) > 1 {
 		return nil, ErrAlreadyMember

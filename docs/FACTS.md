@@ -246,6 +246,7 @@ All of them take the node IDs as arguments (no hard-coded ports), call the REST 
 **`POST /revive?via=<ID>`** (`via` optional)
 - 202 `{"revived":true,"via":"..."}`. It does not wait for the JOIN_ACK.
 - It clears the computation, the snapshots, partials, `lastComplete`, the deferred messages, termination, backoff and membership, logs `REVIVED` and joins through `via`. Without `via` it goes through the last leader it knew, else its first former neighbor.
+- If that node is dead, JOIN keeps being resent to it. `POST /join?via=<live node>` switches the join to the live node (section 4).
 - Errors:
   - 409 `NOT_KILLED`;
   - 400 `BAD_REQUEST` if there is no `via` to use or `via` is the node itself.
@@ -258,6 +259,7 @@ All of them take the node IDs as arguments (no hard-coded ports), call the REST 
 **How it starts**
 - At startup with `-join <via>`: `Run` calls `startJoin` instead of an election (`node.go`, `join.go`).
 - With `POST /join?via=` on a running lone node (`join.go`).
+- `POST /join?via=` on a node that is already joining does not start a second join: it waits for the same JOIN_ACK. With a different `via` the join switches to it (JOIN goes there at once, resends go there too); with the same `via` nothing changes (`join.go`).
 
 **Message flow**
 1. The new node X sends `JOIN{Node: via}` to `via` and sets the retry deadline to now + `failureTimeout` (`join.go`). While joining, its leader is `""` (`join.go`).
@@ -291,7 +293,7 @@ All of them take the node IDs as arguments (no hard-coded ports), call the REST 
 **Timeouts and constants**
 - `JoinTimeout = 15 s`: how long `POST /join` waits (`join.go`).
 - JOIN is resent to `via` when there is no answer within `failureTimeout` = 6 s. This is checked on every heartbeat tick, every 1 s (`join.go`, `internal/node/membership.go`).
-- After `JOIN_TIMEOUT` the join is not cancelled: `joining` stays set and JOIN keeps being resent (`join.go`).
+- After `JOIN_TIMEOUT` the join is not cancelled: `joining` stays set and JOIN keeps being resent to the same `via`, until a `/join` with another `via` (`join.go`).
 
 **Boards and solutions**
 - The new node starts with no boards. It takes N from JOIN_ACK if it has no boards (`join.go`).

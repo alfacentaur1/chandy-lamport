@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"chandy-lamport-global-snapshot/internal/topology"
 )
@@ -148,4 +149,45 @@ func TestJoinSmallerIDKeepsLeader(t *testing.T) {
 	c.stop("n1")
 	c.leader = "n2"
 	c.waitRepaired(t, "leader n1 down")
+}
+
+// A node keeps sending JOIN to a dead via. Join through a live node
+// switches the join to it: JOIN goes there at once and the JOIN_ACK
+// arrives.
+func TestJoinSwitchVia(t *testing.T) {
+	c := startCluster(t, topology.Ring(nodeIDs(5)))
+	c.waitRepaired(t, "start")
+	c.stop("n4")
+	c.waitRepaired(t, "repair after n4")
+
+	sentTo := func(to string) int {
+		count := 0
+		for _, e := range c.events.find("JOIN_SENT") {
+			if e.node == "n5" && e.attrs["to"] == to {
+				count++
+			}
+		}
+		return count
+	}
+	c.join("n5", "n4")
+	waitFor(t, "JOIN to the dead n4 sent again", func() bool { return sentTo("n4") >= 2 }, c)
+
+	if err := c.nodes["n5"].Join("n4", 0); err != ErrJoinTimeout {
+		t.Fatalf("Join through the same via: %v, want ErrJoinTimeout", err)
+	}
+	if got := sentTo("n2"); got != 0 {
+		t.Fatalf("JOIN sent to n2 %d times before the switch", got)
+	}
+	if err := c.nodes["n5"].Join("n2", 5*time.Second); err != nil {
+		t.Fatalf("Join through the live n2: %v", err)
+	}
+	c.waitRepaired(t, "n5 joined")
+
+	st, err := c.nodes["n5"].Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Joining || !slices.Contains(st.Neighbors, "n2") {
+		t.Errorf("n5: joining %v, neighbors %v, want joined with n2", st.Joining, st.Neighbors)
+	}
 }
