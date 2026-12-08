@@ -55,7 +55,9 @@ func (n *Node) nextSnapshotID() int {
 }
 
 // noteReport stores the work counters of a HEARTBEAT on the leader. A
-// member with boards means new work: a terminated leader resumes.
+// member with boards means new work: a terminated leader resumes. A
+// leader that knows of no computation (e.g. a new one after a failure)
+// takes N from the report.
 func (n *Node) noteReport(m transport.Msg) {
 	if n.term.reports == nil {
 		n.term.reports = make(map[string][]workReport)
@@ -67,6 +69,9 @@ func (n *Node) noteReport(m transport.Msg) {
 		if m.N > 0 {
 			n.computeN = m.N // the new computation's board size
 		}
+	}
+	if m.N > 0 && n.computeN == 0 {
+		n.computeN = m.N
 	}
 }
 
@@ -127,18 +132,20 @@ func (n *Node) checkTermination() {
 		"snapshot", n.lastComplete.id, "epoch", n.epoch)
 }
 
-// onTerminationAck applies the leader's termination flag from a
-// HEARTBEAT_ACK. A node that has boards (a new computation started here)
-// ignores an old Terminated.
+// onTerminationAck applies the leader's termination flag and N from a
+// HEARTBEAT_ACK. A node that has boards ignores an old Terminated. N of
+// a running computation is taken at once, so every node (above all the
+// successor) knows it one heartbeat after the leader started it, and a
+// rollback after the leader's failure can restart it.
 func (n *Node) onTerminationAck(m transport.Msg) {
 	switch {
 	case m.Terminated && !n.term.terminated && len(n.app.Pending) == 0:
 		n.setTerminated(true, m.Solutions, "COMPUTATION_TERMINATED")
 	case !m.Terminated && n.term.terminated:
 		n.resume("leader", m.From)
-		if m.N > 0 {
-			n.computeN = m.N
-		}
+	}
+	if m.N > 0 && !m.Terminated && n.computeN != m.N {
+		n.computeN = m.N
 	}
 }
 

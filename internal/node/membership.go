@@ -198,8 +198,8 @@ func (n *Node) heartbeatTick() {
 
 	hb := transport.Msg{Type: transport.TypeHeartbeat, Neighbors: n.neighborList(),
 		Pending: len(n.app.Pending), Processed: n.app.Processed} // neighbors and work counters for the leader
-	if hb.Pending > 0 {
-		hb.N = n.app.N // board size, for a computation started after termination
+	if n.app.N > 0 {
+		hb.N = n.app.N // board size: for a leader that does not know it yet, or a new computation after termination
 	}
 	n.send(n.mem.leader, hb)
 
