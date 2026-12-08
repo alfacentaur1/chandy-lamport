@@ -8,8 +8,9 @@
 #
 # Usage: scripts/topology_demo.sh <node> <node> [...]
 #   e.g. scripts/topology_demo.sh 127.0.0.1:8081 127.0.0.1:8082 127.0.0.1:8083 127.0.0.1:8084 127.0.0.1:8085
-# The first node is never removed; it starts the computations and is
-# the node the others join through. Restarting a node that left needs
+# The first node is never removed; the computations start on the leader
+# it knows (only the leader accepts POST /compute), and it is the node
+# the others join through. Restarting a node that left needs
 # bin/node (scripts/run.sh builds it) and AMQP_URL (exported or in .env),
 # and works for nodes of this machine. Environment: N (board size,
 # default 6), TIMEOUT (seconds per wait, default 600).
@@ -44,11 +45,12 @@ terminated_all() {
   done
 }
 
-# compute_check runs one computation on FIRST and checks the total.
+# compute_check runs one computation on the leader FIRST knows and
+# checks the total.
 compute_check() {
   info "live nodes (${#LIVE[@]}): ${LIVE[*]}"
   mark_logs
-  wait_until "/compute accepted" call POST "$FIRST" "/compute?n=$N"
+  wait_until "/compute accepted by the leader" compute "$FIRST" "$N"
   wait_log "TERMINATION_DETECTED" "msg=TERMINATION_DETECTED"
   wait_until "every live node terminated with $WANT" terminated_all
   status_all "${LIVE[@]}"

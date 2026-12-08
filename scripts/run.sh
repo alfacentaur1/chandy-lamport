@@ -61,12 +61,14 @@ for id in $IDS; do
 done
 
 FIRST=$(echo "$IDS" | head -n 1)
+# The first leader is the smallest ID (bully election, same byte order as Go).
+LEADER=$(echo "$IDS" | LC_ALL=C sort | head -n 1)
 LAST=$(echo "$IDS" | tail -n 1)
 NEW="${FIRST%:*}:8090"   # ID for a node that joins later
 cat <<EOF
 
 All running. Try:
-  curl -X POST "http://$FIRST/compute?n=$N"
+  curl -X POST "http://$LEADER/compute?n=$N"      # only the leader accepts it ("leader" in /status)
   curl -X POST "http://$FIRST/snapshot"           # next free ID; or ?id=5
   curl "http://$FIRST/status"                     # terminated, totalSolutions
   tail -f logs/collector.log                      # snapshot reports
