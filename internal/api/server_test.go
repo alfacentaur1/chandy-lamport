@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -134,9 +135,25 @@ func TestCompute(t *testing.T) {
 	})
 }
 
-// During a running computation, POST /compute on an idle node that
-// knows of it is refused, and the computation still ends with 92.
-func TestComputeRefusedWhileRunning(t *testing.T) {
+// postErr sends POST path and returns the status and the error body.
+func postErr(t *testing.T, srv *httptest.Server, path string) (int, errorDetail) {
+	t.Helper()
+	resp, err := srv.Client().Post(srv.URL+path, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body errorBody
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, body.Error
+}
+
+// Only the leader starts a computation: POST /compute on another node
+// is refused with NOT_LEADER naming the leader, the leader refuses a
+// second one while the first runs, and the first still ends with 92.
+func TestComputeNotLeader(t *testing.T) {
 	tr := transport.NewMemory(time.Millisecond)
 	defer tr.Close()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -165,10 +182,13 @@ func TestComputeRefusedWhileRunning(t *testing.T) {
 	if err := n0.StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
-	run(t, srv, []request{
-		{"POST", "/join?via=n0", 200, ""}, // JOIN_ACK tells n1 about the computation
-		{"POST", "/compute?n=8", 409, "COMPUTE_RUNNING"},
-	})
+	run(t, srv, []request{{"POST", "/join?via=n0", 200, ""}})
+	if status, e := postErr(t, srv, "/compute?n=8"); status != 409 || e.Code != "NOT_LEADER" || e.Leader != "n0" {
+		t.Errorf("POST /compute on n1 = %d %+v, want 409 NOT_LEADER with leader n0", status, e)
+	}
+	if err := n0.StartCompute(8); !errors.Is(err, node.ErrComputeRunning) {
+		t.Errorf("second StartCompute on the leader: got %v, want ErrComputeRunning", err)
+	}
 	if st, err := n1.Status(); err != nil || st.Pending != 0 {
 		t.Fatalf("n1 not idle: %+v %v", st, err)
 	}
@@ -189,6 +209,30 @@ func TestComputeRefusedWhileRunning(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// During an election (no leader known) POST /compute gives NO_LEADER.
+func TestComputeNoLeader(t *testing.T) {
+	tr := transport.NewMemory(0)
+	defer tr.Close()
+	// n1 asks n0, which never runs, and waits the election timeout for OK.
+	n := node.New("n1", []string{"n0"}, tr, slog.New(slog.DiscardHandler))
+	n.SetGraph(map[string][]string{"n0": {"n1"}, "n1": {"n0"}})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		n.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	srv := httptest.NewServer(New(n, slog.New(slog.DiscardHandler),
+		transport.NewDelay(tr, slog.New(slog.DiscardHandler))).Handler())
+	defer srv.Close()
+
+	run(t, srv, []request{{"POST", "/compute?n=8", 409, "NO_LEADER"}})
 }
 
 func TestSnapshot(t *testing.T) {

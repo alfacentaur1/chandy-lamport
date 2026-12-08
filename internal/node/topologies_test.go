@@ -130,7 +130,7 @@ func TestTopologies(t *testing.T) {
 	cases := []struct {
 		name    string
 		g       topology.Graph
-		starter string // node that starts the computation and the snapshots
+		starter string // node that starts the snapshots; the leader starts the computation
 	}{
 		{"single", topology.Single("n0"), "n0"},
 		{"pair", topology.Pair("n0", "n1"), "n0"},
@@ -152,9 +152,9 @@ func TestTopologies(t *testing.T) {
 	}
 }
 
-// runTopology starts one node per vertex of g, computes N=8 from starter
-// and takes snapshots from starter until one shows the computation has
-// terminated.
+// runTopology starts one node per vertex of g, computes N=8 from the
+// leader (the smallest ID) and takes snapshots from starter until one
+// shows the computation has terminated.
 func runTopology(t *testing.T, g topology.Graph, starter string, seed uint64) {
 	if err := topology.Validate(g); err != nil {
 		t.Fatalf("bad test graph: %v", err)
@@ -193,7 +193,7 @@ func runTopology(t *testing.T, g topology.Graph, starter string, seed uint64) {
 	first := nodes[starter]
 	single := len(g) == 1
 
-	if err := first.StartCompute(8); err != nil {
+	if err := nodes[topology.IDs(g)[0]].StartCompute(8); err != nil { // the leader
 		t.Fatalf("StartCompute: %v", err)
 	}
 

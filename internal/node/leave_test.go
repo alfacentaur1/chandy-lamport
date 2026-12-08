@@ -50,7 +50,7 @@ func TestLeave(t *testing.T) {
 			t.Parallel()
 			c := startCluster(t, tc.g)
 			c.waitRepaired(t, "start")
-			if err := c.nodes["n2"].StartCompute(8); err != nil {
+			if err := c.nodes["n0"].StartCompute(8); err != nil {
 				t.Fatal(err)
 			}
 			c.waitWork(t, []string{tc.node})

@@ -109,7 +109,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, statusResponse{Status: st, Delays: s.currentDelays()})
 }
 
-// compute starts the n-queens computation on this node.
+// compute starts the n-queens computation on this node, which must be
+// the leader (409 NOT_LEADER with the leader's ID otherwise).
 //
 //	POST /compute?n=8
 func (s *Server) compute(w http.ResponseWriter, r *http.Request) {

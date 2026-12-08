@@ -81,8 +81,11 @@ paths:
       summary: Start the n-queens computation
       description: |
         Starts the computation of n-queens for board size n with a single
-        empty board on this node; the other nodes get boards by work
-        requests. Refused while this node has boards or knows of a
+        empty board on this node. Only the leader starts a computation:
+        another node answers 409 NOT_LEADER with the leader's ID in
+        error.leader, and during an election 409 NO_LEADER. The other
+        nodes take n from the next HEARTBEAT_ACK and get boards by work
+        requests. Refused while the leader has boards or knows of a
         computation that has not terminated.
       operationId: startCompute
       parameters:
@@ -123,7 +126,10 @@ paths:
                   code: BAD_REQUEST
                   message: query parameter n must be a positive integer
         "409":
-          description: A computation is running, or the node is killed.
+          description: |
+            A computation is running, this node is not the leader
+            (NOT_LEADER, error.leader names the leader), no leader is known
+            (NO_LEADER, election or join running), or the node is killed.
           content:
             application/json:
               schema:
@@ -134,6 +140,17 @@ paths:
                     error:
                       code: COMPUTE_RUNNING
                       message: computation already running
+                NOT_LEADER:
+                  value:
+                    error:
+                      code: NOT_LEADER
+                      message: not the leader, start the computation on the leader 10.0.0.5:8081
+                      leader: "10.0.0.5:8081"
+                NO_LEADER:
+                  value:
+                    error:
+                      code: NO_LEADER
+                      message: no leader known, election running
                 KILLED:
                   $ref: "#/components/examples/Killed"
         "500":
@@ -567,6 +584,8 @@ components:
                 - NO_SNAPSHOT      # 404
                 - NOT_KEEPER       # 404
                 - COMPUTE_RUNNING  # 409
+                - NOT_LEADER       # 409
+                - NO_LEADER        # 409
                 - SNAPSHOT_RUNNING # 409
                 - SNAPSHOT_OLD     # 409
                 - ALREADY_MEMBER   # 409
@@ -579,6 +598,9 @@ components:
             message:
               type: string
               description: Human-readable description.
+            leader:
+              type: string
+              description: Only with NOT_LEADER, the ID of the leader, where the request should go.
 
     Duration:
       type: string

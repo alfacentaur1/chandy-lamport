@@ -133,7 +133,7 @@ func TestSlowNode(t *testing.T) {
 				if err := CheckDelays(d.send, d.recv, d.jitter); err != nil {
 					t.Fatalf("bad test: %v", err)
 				}
-				runSlowNode(t, gr.g, "n2", d.send, d.recv, d.jitter)
+				runSlowNode(t, gr.g, "n0", d.send, d.recv, d.jitter)
 			})
 		}
 	}
@@ -141,8 +141,12 @@ func TestSlowNode(t *testing.T) {
 
 // runSlowNode runs g with the real timing, where node slow sends and
 // receives through a DelayTransport with the given delays. The slow
-// node starts the computation, so at first all boards come from it,
-// delayed, and the snapshots from n0 catch them in channels.
+// node is the leader n0 (only the leader starts a computation), so at
+// first all boards come from it, delayed. The snapshots start on the
+// fast node n2: a neighbor of n0 gets its first MARK from another
+// neighbor and records the channel from n0 until n0's delayed MARK
+// comes, catching the delayed TASKs. (Started on n0, its MARK would come
+// after its TASKs and every channel from n0 would be empty.)
 func runSlowNode(t *testing.T, g topology.Graph, slow string, send, recv, jitter time.Duration) {
 	mem := transport.NewMemory(0)
 	d := transport.NewDelay(mem, slog.New(slog.DiscardHandler))
@@ -163,7 +167,7 @@ func runSlowNode(t *testing.T, g topology.Graph, slow string, send, recv, jitter
 	}
 	withChannels := 0
 	for withChannels == 0 {
-		id := startNext(t, c.nodes["n0"])
+		id := startNext(t, c.nodes["n2"])
 		results, err := collector.Collect(c.inbox, id, 20*time.Second)
 		if err != nil {
 			t.Fatalf("snapshot %d: %v", id, err)

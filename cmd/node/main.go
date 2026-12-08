@@ -34,6 +34,10 @@ import (
 	"chandy-lamport-global-snapshot/internal/transport"
 )
 
+// computeWait is how long -compute waits for the election to choose a
+// leader before it gives up.
+const computeWait = 15 * time.Second
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -53,7 +57,7 @@ func run() error {
 	sendDelay := flag.Duration("send-delay", 0, "delay before each message is sent, e.g. 200ms")
 	recvDelay := flag.Duration("recv-delay", 0, "delay before each received message is handled")
 	jitter := flag.Duration("jitter", 0, "random extra delay up to this value, added to both")
-	compute := flag.Int("compute", 0, "start computing n-queens for this board size")
+	compute := flag.Int("compute", 0, "start computing n-queens for this board size (only on the leader)")
 	flag.Parse()
 
 	if *id == "" {
@@ -142,9 +146,16 @@ func run() error {
 
 	if *compute > 0 {
 		// StartCompute waits until the event loop runs it, so it has
-		// to be called from its own goroutine, before Run blocks.
+		// to be called from its own goroutine, before Run blocks. Only
+		// the leader starts a computation; until the election has
+		// chosen one, try again.
 		go func() {
-			if err := n.StartCompute(*compute); err != nil {
+			err := n.StartCompute(*compute)
+			for deadline := time.Now().Add(computeWait); errors.Is(err, node.ErrNoLeader) && time.Now().Before(deadline); {
+				time.Sleep(500 * time.Millisecond)
+				err = n.StartCompute(*compute)
+			}
+			if err != nil {
 				log.Warn("compute not started", "lc", n.Clock(), "err", err)
 			}
 		}()

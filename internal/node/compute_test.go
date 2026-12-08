@@ -66,7 +66,15 @@ func TestDistributedCompute(t *testing.T) {
 		}
 	}()
 
-	if err := nodes[0].StartCompute(8); err != nil {
+	// A has the smallest ID, so it is the leader from the start, and
+	// only the leader starts a computation.
+	var leader *Node
+	for _, n := range nodes {
+		if n.ID == "A" {
+			leader = n
+		}
+	}
+	if err := leader.StartCompute(8); err != nil {
 		t.Fatalf("StartCompute: %v", err)
 	}
 

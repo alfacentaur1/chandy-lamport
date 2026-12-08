@@ -19,11 +19,20 @@ type AppState struct {
 }
 
 // startCompute starts a new computation with a single empty board.
-// It returns ErrComputeRunning while this node still has work or knows
-// of a computation that has not terminated.
+// Only the leader starts one: other nodes return *NotLeaderError (or
+// ErrNoLeader during an election or a join), so the check below sees
+// every computation. It returns ErrComputeRunning while the leader still
+// has work or knows of a computation that has not terminated. The other
+// nodes take N from the next HEARTBEAT_ACK and get boards by WORK_REQUEST.
 func (n *Node) startCompute(size int) error {
 	if n.killed {
 		return ErrKilled
+	}
+	if n.joining != nil || n.mem.leader == "" {
+		return ErrNoLeader
+	}
+	if !n.isLeader() {
+		return &NotLeaderError{Leader: n.mem.leader}
 	}
 	if len(n.app.Pending) > 0 || (n.computeN > 0 && !n.term.terminated) {
 		n.log.Warn("COMPUTE_START refused, computation in progress", "lc", n.clock.Now(),

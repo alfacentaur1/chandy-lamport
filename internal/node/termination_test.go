@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -280,7 +281,11 @@ func TestTerminationSecondCompute(t *testing.T) {
 	}
 	c.waitTerminated(t, 1)
 
-	if err := c.nodes["n2"].StartCompute(8); err != nil { // not the leader
+	var notLeader *NotLeaderError
+	if err := c.nodes["n2"].StartCompute(8); !errors.As(err, &notLeader) || notLeader.Leader != "n0" {
+		t.Fatalf("StartCompute on n2: got %v, want NotLeaderError naming n0", err)
+	}
+	if err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitTerminated(t, 2)
@@ -321,7 +326,7 @@ func TestTerminationBackoff(t *testing.T) {
 }
 
 // startSecond runs a first computation to its end, then starts a second
-// one from n2 and waits until it has spread to n3. It returns the
+// one from the leader n0 and waits until it has spread to n3. It returns the
 // newest snapshot ID of the first computation.
 func startSecond(t *testing.T) (*cluster, int) {
 	t.Helper()
@@ -343,7 +348,7 @@ func startSecond(t *testing.T) (*cluster, int) {
 		t.Fatal("no complete snapshot of the first computation")
 	}
 
-	if err := c.nodes["n2"].StartCompute(8); err != nil {
+	if err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitWork(t, []string{"n3"})

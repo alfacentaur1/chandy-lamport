@@ -33,7 +33,7 @@ func receive(t *testing.T, in <-chan transport.Msg) transport.Msg {
 
 func TestProcessTaskCreatesChildren(t *testing.T) {
 	n, _ := newTestNode(t, "A")
-	n.startCompute(4)
+	n.beginCompute(4)
 
 	n.processTask() // processes the empty board
 
@@ -77,7 +77,7 @@ func TestProcessTaskSolution(t *testing.T) {
 // solutions, and every created board must be processed.
 func TestProcessTaskWholeTree(t *testing.T) {
 	n, _ := newTestNode(t, "A")
-	n.startCompute(8)
+	n.beginCompute(8)
 
 	for len(n.app.Pending) > 0 {
 		n.processTask()
