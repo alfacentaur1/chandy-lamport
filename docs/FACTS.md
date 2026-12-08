@@ -48,7 +48,7 @@ Everything here is taken from the code and scripts on branch `feature/rollback`.
 | `-send-delay` | `0` | Delay before each message is sent. |
 | `-recv-delay` | `0` | Delay before each received message is handled. |
 | `-jitter` | `0` | Random extra delay up to this value, added to both. |
-| `-compute` | `0` | Start n-queens with this board size at startup (`main.go`). |
+| `-compute` | `0` | Start n-queens with this board size at startup, only on the leader. While no leader is known it tries again every 500 ms for up to 15 s (`computeWait`); on another node it logs `compute not started` with the leader's ID (`main.go`). |
 
 - `-neighbors` and `-topology` together are an error (`main.go`). So are negative delays, or delays over the CheckDelays limit (`main.go`).
 - With neither `-topology` nor `-join`, the node knows only itself and its neighbors (`internal/node/node.go`).
@@ -91,16 +91,16 @@ Everything here is taken from the code and scripts on branch `feature/rollback`.
   - stderr goes to `logs/collector.err` and `logs/<id with ':' replaced by '_'>.err`;
   - each program writes its own log to `logs/<name>.log`;
   - PIDs are appended to `logs/pids`.
-- Finally it prints example commands: compute, snapshot, status, join of a new node on port `8090`, leave, a grep for events, and stop (`run.sh`).
+- Finally it prints example commands: compute (on the smallest ID, the first leader), snapshot, status, join of a new node on port `8090`, leave, a grep for events, and stop (`run.sh`).
 - `-v` sets the level to Debug (`internal/logging/logger.go`), which adds the Debug events from section 7 (SEND, RECV, RECORDED, …).
 
 ### Batch scripts
-All of them take the node IDs as arguments (no hard-coded ports), call the REST APIs of nodes that are already running (start them with `run.sh`), print every step and then the matching log lines from `logs/*.log` (only lines written since the step started). Shared helpers are in `scripts/lib.sh` (curl, JSON fields with grep/sed, no jq). `TIMEOUT` (default 600 s) limits every wait. The log checks work for nodes running on the same machine.
+All of them take the node IDs as arguments (no hard-coded ports), start the computation on the leader the first node names in `/status` (`compute` in `lib.sh`; other nodes answer 409 `NOT_LEADER`), call the REST APIs of nodes that are already running (start them with `run.sh`), print every step and then the matching log lines from `logs/*.log` (only lines written since the step started). Shared helpers are in `scripts/lib.sh` (curl, JSON fields with grep/sed, no jq). `TIMEOUT` (default 600 s) limits every wait. The log checks work for nodes running on the same machine.
 
-- `scripts/scenario.sh <node>...`: status, `POST /compute` on the first node, `SNAPSHOTS` (default 3) snapshots `PAUSE` (default 2) seconds apart with the next free ID, status again. `N` default 8.
-- `scripts/kill_revive.sh <node> <node> <node>...`: computes `N` (default 8) from the first node, takes a snapshot, kills the third node, waits for `NODE_DOWN` and `ROLLBACK_APPLIED`, revives it, waits for its `JOINED` and for `TERMINATION_DETECTED`, compares the total with the expected one and prints the status of all nodes.
-- `scripts/delay_demo.sh <node> <node>...`: sets `send=1000ms` (`DELAY`) on the second node, computes `N` (default 6) from the first, takes snapshots until one reports `inChannels > 0` (reads `GET /snapshot/last` from the leader), sets the delay back to 0, waits for termination, checks that no `NODE_DOWN`/`LEADER_DOWN` was logged and prints the reports.
-- `scripts/topology_demo.sh <node>...` (e.g. 5 nodes): removes the nodes from the last one to the second, alternating `/leave` and `/kill`, then adds them back in reverse order (`/revive?via=<first>` for a killed node; a node that left is started again alone with `bin/node -id <id>` and joins with `/join?via=<first>`). After every step it waits for the expected member count and runs a computation (`N` default 6) that must end with the expected total on every live node.
+- `scripts/scenario.sh <node>...`: status, `POST /compute` on the leader, `SNAPSHOTS` (default 3) snapshots `PAUSE` (default 2) seconds apart with the next free ID, status again. `N` default 8.
+- `scripts/kill_revive.sh <node> <node> <node>...`: computes `N` (default 8) on the leader, takes a snapshot from the first node, kills the third node, waits for `NODE_DOWN` and `ROLLBACK_APPLIED`, revives it, waits for its `JOINED` and for `TERMINATION_DETECTED`, compares the total with the expected one and prints the status of all nodes.
+- `scripts/delay_demo.sh <node> <node>...`: sets `send=1000ms` (`DELAY`) on the second node, computes `N` (default 6) on the leader, takes snapshots from the first node until one reports `inChannels > 0` (reads `GET /snapshot/last` from the leader), sets the delay back to 0, waits for termination, checks that no `NODE_DOWN`/`LEADER_DOWN` was logged and prints the reports.
+- `scripts/topology_demo.sh <node>...` (e.g. 5 nodes): removes the nodes from the last one to the second, alternating `/leave` and `/kill`, then adds them back in reverse order (`/revive?via=<first>` for a killed node; a node that left is started again alone with `bin/node -id <id>` and joins with `/join?via=<first>`). After every step it waits for the expected member count and runs a computation on the leader (`N` default 6; retried until the leader accepts it) that must end with the expected total on every live node.
 - Expected totals for N = 1..10: 1, 0, 0, 2, 10, 4, 40, 92, 352, 724.
 - A script that stops nodes: not found (only the printed `kill $(cat logs/pids) && rm logs/pids`).
 
@@ -189,7 +189,9 @@ All of them take the node IDs as arguments (no hard-coded ports), call the REST 
 - Success: 200 `{"n":8,"started":true}`.
 - Errors:
   - 400 if `n` is missing or not a positive integer (`errors.go`);
-  - 409 `COMPUTE_RUNNING` if this node still has boards, or knows of a computation that has not terminated (`computeN > 0` and not terminated; `internal/node/app.go`);
+  - 409 `NOT_LEADER` on a node that is not the leader; the body names the leader: `{"error":{"code":"NOT_LEADER","message":"…","leader":"<id>"}}` (`errors.go`);
+  - 409 `NO_LEADER` while no leader is known (election, or a join without JOIN_ACK);
+  - 409 `COMPUTE_RUNNING` if the leader still has boards, or knows of a computation that has not terminated (`computeN > 0` and not terminated; `internal/node/app.go`);
   - 409 `KILLED`;
   - 503.
 - On the node: see section 6.
@@ -403,11 +405,20 @@ All of them take the node IDs as arguments (no hard-coded ports), call the REST 
 ## 6. Computation
 
 **Starting it**
-- `POST /compute?n=N` → `startCompute` on that node only (`app.go`).
-  - Refuses with `ErrComputeRunning` if this node has pending boards or knows of a running computation (`computeN > 0` and not terminated). A killed node refuses with `ErrKilled`.
+- `POST /compute?n=N` → `startCompute` (`app.go`). Only the leader starts a computation:
+  - A killed node refuses with `ErrKilled`. During an election or a join (leader `""`) → `ErrNoLeader`. Another node → `*NotLeaderError{Leader}` (`errors.Is(err, ErrNotLeader)`), so the client can repeat the request on the leader.
+  - The leader refuses with `ErrComputeRunning` if it has pending boards or knows of a running computation (`computeN > 0` and not terminated). Since only the leader starts computations, this check covers the whole system.
   - `beginCompute`: sets the state to `{N, Pending: [[]]}` (one empty board), remembers `computeN = N`, logs `COMPUTE_START`, forgets the kept snapshots (`forgetSnapshots`) and, after a termination, resumes (`COMPUTATION_RESUMED`). The rollback restart calls `beginCompute` directly, without the checks.
-  - No message is sent. The other nodes get work only by asking for it.
-- `cmd/node -compute N` does the same at startup (`cmd/node/main.go`).
+  - No message is sent at the start.
+- `cmd/node -compute N` does the same at startup, waiting for the election (`cmd/node/main.go`).
+
+**How the other nodes learn of it**
+- Work: every idle node that is not terminated asks a random neighbor for work (WORK_REQUEST) whether it knows of a computation or not, so the boards spread from the leader by work stealing, one hop per answered request (backoff up to 4 s on idle nodes, see Steps).
+- N (`computeN`), needed for a rollback and for the termination check:
+  - HEARTBEAT_ACK carries the leader's `computeN` in `N`. A node takes it whenever `N > 0`, not `Terminated` and it differs from its own (`onTerminationAck`, `termination.go`). So every member, above all the successor, knows N at most one heartbeat (1 s) plus one round trip after the start, and a new leader can roll back or restart the computation.
+  - A terminated node that gets an ACK without `Terminated` resumes (`COMPUTATION_RESUMED`) and starts asking for work.
+  - TASK carries `N` too (`onTask`), JOIN_ACK carries the leader's `computeN` (`onJoinAck`), ROLLBACK carries N (`onRollback`).
+  - HEARTBEAT carries the sender's `app.N` whenever it is > 0. A leader that knows of no computation (`computeN == 0`, e.g. a new leader) takes it (`noteReport`).
 
 **Steps** (`app.go`): every `defaultStepInterval` = 500 ms (`node.go`):
 - If the node has boards, it processes one: it takes the last board (the stack top). A full board counts as a solution (`SOLUTION`). Otherwise its valid children are pushed back (`app.go`).
@@ -425,11 +436,15 @@ All of them take the node IDs as arguments (no hard-coded ports), call the REST 
 - A WORK_REQUEST has no timeout. Only the removal of the asked node ends the wait (section 5).
 
 **Termination detection** (`internal/node/termination.go`)
-- Every HEARTBEAT carries the sender's `Pending` and `Processed` counters, and `N` while it has boards.
+- Every HEARTBEAT carries the sender's `Pending` and `Processed` counters, and `N` once it knows one (`app.N > 0`).
 - The leader keeps the last two reports per member. When every member reported Pending 0 with unchanged Processed twice in a row, the leader is idle itself, no snapshot is running and at least `terminationCheckBeats (2) × heartbeat` = 2 s passed since the last one, it starts a snapshot (`SNAPSHOT_START … auto=true`).
 - When that snapshot becomes the last complete one and has no boards at the nodes or in the channels, the leader logs `TERMINATION_DETECTED` (lc, snapshot, epoch, solutions). A new leader checks its last complete snapshot right after the election.
 - From then on every HEARTBEAT_ACK carries `Terminated` and the total; the other nodes log `COMPUTATION_TERMINATED`. A terminated node sends no WORK_REQUEST. `/status` shows `terminated` and `totalSolutions`.
 - A new computation (boards in a TASK, a heartbeat with Pending > 0, `/compute`, or an ACK without Terminated) logs `COMPUTATION_RESUMED`: an idle node resets its counters and forgets the snapshots of the ended computation, so a failure never rolls back into it.
+
+**Limitations**
+- The leader dies before it sent the first HEARTBEAT_ACK with `N` (at most about one heartbeat after `/compute`): no other node knows `computeN` from the leader, and no snapshot exists yet. If the new leader itself got boards, it knows N from its TASK and restarts the computation. Otherwise its rollback is skipped (`ROLLBACK skipped, no computation`): if no node got boards the computation is simply lost although `/compute` answered 200; if some did, they go on, the boards that were only at the dead leader are lost, and the computation ends with too few solutions. Repeat `/compute` on the new leader.
+- `/compute` and a change of leader at the same moment: the old leader may accept it just before it is removed; the case above applies.
 
 **Collector process** (`cmd/collector/main.go`)
 - Groups `SNAPSHOT_RESULT`s by snapshot ID.
@@ -645,7 +660,7 @@ All of them take the node IDs as arguments (no hard-coded ports), call the REST 
 
 `internal/api/server_test.go`: every endpoint's success and error codes.
 - TestStatus, TestStatusHasDelays;
-- TestCompute: 400 and 409; TestComputeRefusedWhileRunning: 409 on an idle node that knows of a running computation, the total is still 92;
+- TestCompute: 400 and 409; TestComputeNotLeader: 409 `NOT_LEADER` with `leader` = n0 on a joined node, the leader refuses a second computation (`ErrComputeRunning`), the total is still 92; TestComputeNoLeader: 409 `NO_LEADER` during the election;
 - TestSnapshot, TestSnapshotOld (also the next free ID without `id`);
 - TestLastSnapshot (keepers answer 200 with total 92, another node NOT_KEEPER naming the leader, NO_SNAPSHOT after a new computation), TestLastSnapshotNone;
 - TestKillRevive (409 KILLED / NOT_KILLED, killed in /status, revive via the former neighbor or the given via), TestReviveNoVia (400);
@@ -663,15 +678,16 @@ All of them take the node IDs as arguments (no hard-coded ports), call the REST 
 | File | What it checks |
 |---|---|
 | `app_test.go` | `processTask` (children, last board, solution, whole tree = 92 for N = 8); `onWorkRequest` (gives the first half; empty TASK with < 2 boards); `onTask`. |
-| `compute_test.go` | TestDistributedCompute: 5 nodes with random delays find 92 solutions. |
-| `delay_test.go` | TestSnapshotsWithDelays: Ring(5) with DelayTransport; snapshots catch boards in channels and count 92. TestCheckDelays: just under 1.5 s passes, at the limit is rejected. TestSlowNode: ring5 and mesh5 with the real timing, one node with send 1000 ms or 600 + 400 + 200 ms: no NODE_DOWN or LEADER_DOWN, no election after the start, a snapshot catches boards in channels, termination with 92. |
+| `compute_test.go` | TestDistributedCompute: 5 nodes with random delays find 92 solutions (started on the leader A). |
+| `compute_leader_test.go` | TestComputeNSpreadsByHeartbeat: with real timing and no steps (no TASK), every node knows `computeN` within 2 heartbeats of the start. TestComputeLeaderDiesBeforeSnapshot: the leader dies 2 s after the start, its successor got no boards (its WORK_REQUESTs are dropped) and knows N only from HEARTBEAT_ACK; it restarts the computation (rollback to snapshot 0), 92. |
+| `delay_test.go` | TestSnapshotsWithDelays: Ring(5) with DelayTransport; snapshots catch boards in channels and count 92. TestCheckDelays: just under 1.5 s passes, at the limit is rejected. TestSlowNode: ring5 and mesh5 with the real timing, the slow node (send 1000 ms or 600 + 400 + 200 ms) is the leader n0, which starts the computation, the snapshots start on n2: no NODE_DOWN or LEADER_DOWN, no election after the start, a snapshot catches boards in channels, termination with 92. |
 | `errors_test.go` | Errors of StartCompute and StartSnapshot (running, old ID); calls on a stopped node. |
 | `membership_test.go` | On ring5, mesh5 and tree7: election at start, node down, leader down, leader and successor down, old leader restarts and takes over again, concurrent elections, single node is its own leader and sends nothing, computation alongside elections, no false failures at the CheckDelays limit. |
 | `repair_test.go` | TestRepair (7 cases: tree root, inner node, leaf; line middle; ring; mesh; root + child), then a snapshot over all live nodes; tree root repair edges; a WORK_REQUEST to a dead node does not block; a snapshot is aborted when a node dies and the next one passes. |
-| `topologies_test.go` | TestTopologies: N = 8 plus repeated snapshots on single, pair, line5, ring5, mesh5, tree7 (from root and from a leaf), seeds 1 and 2. |
+| `topologies_test.go` | TestTopologies: N = 8 plus repeated snapshots on single, pair, line5, ring5, mesh5, tree7 (snapshots from root and from a leaf; the computation always starts on the leader), seeds 1 and 2. |
 | `rollback_test.go` | TestRollback: 5 scenarios (node, leader, two in sequence, two at once, no snapshot) × tree7, ring5, mesh5 with 2 ms + 2 ms delays. Every snapshot = 92; at the end the live nodes hold 92 solutions. TestSnapshotCompleteAtDelayLimit: Tree(7,2) at the CheckDelays limit stores `lastComplete`. |
 | `join_test.go` | Join before the computation (2 neighbors including via, gets work, 92, epoch 0); join during the computation; restart with `-join` after a failure (same epoch, its WORK_REQUESTs get answers); a joining node with a smaller ID does not become leader and goes last in the order. |
-| `termination_test.go` | Termination on ring5, mesh5, tree7 (also with delays): detected once by the leader with 92, at most 2 automatic snapshots, WORK_REQUESTs stop. After a rollback; leader dies right after the detection; join after the termination; second computation; backoff of an idle node; a failure in a second computation never rolls back to a snapshot of the first. |
+| `termination_test.go` | Termination on ring5, mesh5, tree7 (also with delays): detected once by the leader with 92, at most 2 automatic snapshots, WORK_REQUESTs stop. After a rollback; leader dies right after the detection; join after the termination; second computation (StartCompute on a non-leader gives NotLeaderError naming n0, then on the leader, 92 again); backoff of an idle node; a failure in a second computation never rolls back to a snapshot of the first. |
 | `kill_test.go` | Kill a node and the leader during the computation: the killed node sends nothing and answers Status, rollback, revive rejoins with 2 neighbors, 92. Revive before the failure is detected: the leader removes and re-adds the node (NODE_DOWN, rollback), 92. |
 | `keepersync_test.go` | On ring5, mesh5, tree7: the leader and then the new leader die, or the successor and then the leader, with no new snapshot: the new keeper got KEEPER_SYNC and the second rollback uses the old snapshot, 92. |
 | `leave_test.go` | TestLeave (ring5, mesh5, tree7 leaf, inner node and leader, ring5 leader): graph repaired, no rollback (epoch 0), 92. A failure after a leave rolls back correctly. A leave during a snapshot aborts it, and the next snapshot passes. |
