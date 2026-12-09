@@ -74,7 +74,7 @@ func TestDistributedCompute(t *testing.T) {
 			leader = n
 		}
 	}
-	if err := leader.StartCompute(8); err != nil {
+	if _, err := leader.StartCompute(8); err != nil {
 		t.Fatalf("StartCompute: %v", err)
 	}
 

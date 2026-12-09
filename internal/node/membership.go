@@ -176,6 +176,9 @@ func (n *Node) heartbeatTick() {
 		return // no join, election, leave or termination work either
 	}
 	now := time.Now()
+	if !n.checkTransport(now) {
+		return // cut off: nobody to talk to, and silence says nothing about the others
+	}
 	if n.leaving {
 		n.leaveTick(now)
 		return
@@ -196,11 +199,10 @@ func (n *Node) heartbeatTick() {
 		return // election running, nobody to send a heartbeat to
 	} // no leader
 
+	// Neighbors and work counters for the leader; send adds our
+	// computation, for a leader that has not heard of it yet.
 	hb := transport.Msg{Type: transport.TypeHeartbeat, Neighbors: n.neighborList(),
-		Pending: len(n.app.Pending), Processed: n.app.Processed} // neighbors and work counters for the leader
-	if n.app.N > 0 {
-		hb.N = n.app.N // board size: for a leader that does not know it yet, or a new computation after termination
-	}
+		Pending: len(n.app.Pending), Processed: n.app.Processed}
 	n.send(n.mem.leader, hb)
 
 	if time.Since(n.mem.lastAck) > n.mem.failureTimeout { // no ack from leader, leader down
@@ -239,6 +241,7 @@ func (n *Node) removeMember(id string, failed bool) {
 	event := "NODE_LEFT"
 	if failed {
 		n.mem.down[id] = true
+		n.noteDeadInc(id, n.lastFrom[id].inc)
 		event = "NODE_DOWN"
 	}
 	n.log.Info(event, "lc", n.clock.Tick(), "node", id, "members", n.memberList())
@@ -251,7 +254,7 @@ func (n *Node) removeMember(id string, failed bool) {
 func (n *Node) broadcastNodeDown(id string) {
 	for _, to := range n.memberList() {
 		if to != n.ID {
-			n.send(to, transport.Msg{Type: transport.TypeNodeDown, Node: id})
+			n.send(to, transport.Msg{Type: transport.TypeNodeDown, Node: id, DeadInc: n.deadInc[id]})
 		}
 	}
 }
@@ -272,6 +275,7 @@ func (n *Node) onHeartbeat(m transport.Msg) {
 		n.log.Info("NODE_UP", "lc", n.clock.Now(), "node", m.From, "members", n.memberList())
 	}
 	n.mem.lastSeen[m.From] = time.Now()
+	n.noteCompute(m)
 	n.noteReport(m)
 
 	// The heartbeat may be older than our last repair: drop dead nodes.
@@ -290,9 +294,8 @@ func (n *Node) onHeartbeat(m transport.Msg) {
 		Down:    sortedKeys(n.mem.down),
 		Graph:   copyGraph(n.mem.graph),
 
-		Terminated: n.term.terminated,
+		Terminated: n.term.terminated, // about our computation, which send adds
 		Solutions:  n.term.total,
-		N:          n.computeN, // used when Terminated turns false
 	})
 }
 
@@ -300,6 +303,10 @@ func (n *Node) onHeartbeat(m transport.Msg) {
 // leader's answer. Nodes the leader declared dead are removed (and the
 // graph repaired) first, with our own graph, before it is replaced.
 func (n *Node) onHeartbeatAck(m transport.Msg) {
+	if slices.Contains(m.Down, n.ID) && !slices.Contains(m.Members, n.ID) {
+		n.restart(m.From, "HEARTBEAT_ACK lists this node as dead")
+		return
+	}
 	n.mem.lastAck = time.Now()
 
 	for _, id := range m.Down {
@@ -322,6 +329,7 @@ func (n *Node) onHeartbeatAck(m transport.Msg) {
 		n.mem.leader = m.From
 		n.log.Info("LEADER_CHANGED", "lc", n.clock.Now(), "leader", m.From)
 	}
+	n.noteCompute(m)
 	n.onTerminationAck(m)
 }
 
@@ -331,6 +339,7 @@ func (n *Node) onNodeDown(m transport.Msg) {
 		n.log.Warn("NODE_DOWN about myself ignored", "lc", n.clock.Now(), "from", m.From)
 		return
 	}
+	n.noteDeadInc(m.Node, m.DeadInc)
 	if !n.mem.members[m.Node] {
 		return // already removed
 	}

@@ -1,5 +1,7 @@
 package node
 
+import "chandy-lamport-global-snapshot/internal/transport"
+
 // Status is a read-only view of the node's state, returned by GET /status.
 type Status struct {
 	ID                  string              `json:"id"`
@@ -33,6 +35,9 @@ type Status struct {
 	TotalSolutions int  `json:"totalSolutions"` // all solutions of the ended computation, 0 before
 
 	Killed bool `json:"killed"` // POST /kill: cut off from the other nodes until /revive
+
+	Compute   transport.Compute `json:"compute"`   // newest computation the node knows; zero = none
+	Connected bool              `json:"connected"` // the transport reaches the network (RabbitMQ)
 }
 
 // Status returns the node's current state. It reads the state inside
@@ -75,6 +80,9 @@ func (n *Node) Status() (Status, error) {
 			TotalSolutions: n.term.total,
 
 			Killed: n.killed,
+
+			Compute:   n.compute,
+			Connected: n.netUp,
 		}
 	})
 	if !ok {

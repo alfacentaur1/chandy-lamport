@@ -66,7 +66,7 @@ func TestJoin(t *testing.T) {
 				t.Errorf("%s: neighbors %v, want 2 including %s", id, st.Neighbors, tc.via)
 			}
 
-			if err := c.nodes["n0"].StartCompute(8); err != nil {
+			if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 				t.Fatal(err)
 			}
 			c.waitBoards(t, id, 0)
@@ -81,7 +81,7 @@ func TestJoin(t *testing.T) {
 func TestJoinDuringCompute(t *testing.T) {
 	c := startCluster(t, topology.Ring(nodeIDs(5)))
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitWork(t, []string{"n3"})
@@ -100,7 +100,7 @@ func TestJoinDuringCompute(t *testing.T) {
 func TestRestartWithJoin(t *testing.T) {
 	c := startCluster(t, topology.Ring(nodeIDs(5)))
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitWork(t, []string{"n3"})

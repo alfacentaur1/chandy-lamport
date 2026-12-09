@@ -63,16 +63,11 @@ field() { grep -o "\"$1\":[^,}]*" | head -n 1 | cut -d: -f2- | tr -d '"'; }
 # or when NODE does not answer).
 leader_of() { get "$1" /status | field leader; }
 
-# compute NODE N starts the computation for board size N on the leader
-# that NODE knows: only the leader accepts POST /compute (other nodes
-# answer 409 NOT_LEADER). Prints the leader in LEADER.
+# compute NODE N starts the computation for board size N on NODE. Any
+# node accepts POST /compute (the leader is not needed); the computation
+# spreads to the others by itself.
 compute() {
-  LEADER=$(leader_of "$1")
-  if [ -z "$LEADER" ]; then
-    info "$1 knows no leader yet (election running)"
-    return 1
-  fi
-  call POST "$LEADER" "/compute?n=$2"
+  call POST "$1" "/compute?n=$2"
 }
 
 # members NODE prints the number of members NODE knows.

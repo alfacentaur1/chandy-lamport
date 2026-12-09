@@ -18,56 +18,6 @@ type AppState struct {
 	Processed int     // chessboards processed
 }
 
-// startCompute starts a new computation with a single empty board.
-// Only the leader starts one: other nodes return *NotLeaderError (or
-// ErrNoLeader during an election or a join), so the check below sees
-// every computation. It returns ErrComputeRunning while the leader still
-// has work or knows of a computation that has not terminated. The other
-// nodes take N from the next HEARTBEAT_ACK and get boards by WORK_REQUEST.
-func (n *Node) startCompute(size int) error {
-	if n.killed {
-		return ErrKilled
-	}
-	if n.joining != nil || n.mem.leader == "" {
-		return ErrNoLeader
-	}
-	if !n.isLeader() {
-		return &NotLeaderError{Leader: n.mem.leader}
-	}
-	if len(n.app.Pending) > 0 || (n.computeN > 0 && !n.term.terminated) {
-		n.log.Warn("COMPUTE_START refused, computation in progress", "lc", n.clock.Now(),
-			"pending", len(n.app.Pending), "computeN", n.computeN)
-		return ErrComputeRunning
-	}
-	n.beginCompute(size)
-	return nil
-}
-
-// beginCompute starts a computation without the checks of startCompute;
-// the rollback uses it to restart one.
-func (n *Node) beginCompute(size int) {
-	n.app = AppState{
-		N:       size,        // sets board size to size
-		Pending: [][]int{{}}, // empty board start
-	}
-	n.computeN = size
-	n.log.Info("COMPUTE_START", "lc", n.clock.Tick(), "n", size)
-	n.forgetSnapshots() // keeper: never roll back into an older computation
-	if n.term.terminated {
-		n.resume("node", n.ID)
-	}
-}
-
-// StartCompute runs startCompute in the event loop. Safe to call from other goroutines.
-// It returns ErrStopped if the node has stopped.
-func (n *Node) StartCompute(size int) error {
-	var err error
-	if !n.Do(func() { err = n.startCompute(size) }) {
-		return ErrStopped
-	}
-	return err
-}
-
 // step processes one board, or asks a neighbor for work if there is none.
 func (n *Node) step() {
 	if n.killed || n.leaving {
@@ -77,8 +27,8 @@ func (n *Node) step() {
 		n.processTask()
 		return
 	}
-	if n.waitingForWork || !n.canRequestWork() {
-		return // terminated, or waiting after empty TASKs
+	if n.waitingForWork || !n.canRequestWork() || !n.netUp {
+		return // terminated, waiting after empty TASKs, or cut off from the network
 	}
 
 	to, ok := n.randomNeighbor() // if node has neighbor

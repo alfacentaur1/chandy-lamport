@@ -61,14 +61,12 @@ for id in $IDS; do
 done
 
 FIRST=$(echo "$IDS" | head -n 1)
-# The first leader is the smallest ID (bully election, same byte order as Go).
-LEADER=$(echo "$IDS" | LC_ALL=C sort | head -n 1)
 LAST=$(echo "$IDS" | tail -n 1)
 NEW="${FIRST%:*}:8090"   # ID for a node that joins later
 cat <<EOF
 
 All running. Try:
-  curl -X POST "http://$LEADER/compute?n=$N"      # only the leader accepts it ("leader" in /status)
+  curl -X POST "http://$LAST/compute?n=$N"        # on any node; it spreads by itself
   curl -X POST "http://$FIRST/snapshot"           # next free ID; or ?id=5
   curl "http://$FIRST/status"                     # terminated, totalSolutions
   tail -f logs/collector.log                      # snapshot reports
@@ -82,6 +80,12 @@ Make a node leave (hands its work to a neighbor, then stops):
   curl -X POST "http://$LAST/leave"
 Join, leave and failure events in the logs:
   grep -hE "JOIN_SENT|NODE_JOINED|EDGE_ADDED|JOINED|LEAVE_START|WORK_HANDED_OVER|NODE_LEFT|LEFT|ROLLBACK" logs/*.log
+
+Merge all logs in Lamport order (-v logs: also check lc(RECV) > lc(SEND)):
+  go run ./cmd/lclog logs/*.log | less
+  go run ./cmd/lclog -check logs/*.log
+Freeze a node like a hung machine, then let it go on (it is fenced):
+  scripts/freeze_demo.sh $FIRST $LAST
 
 Stop everything:
   kill \$(cat logs/pids) && rm logs/pids

@@ -50,7 +50,7 @@ func TestLeave(t *testing.T) {
 			t.Parallel()
 			c := startCluster(t, tc.g)
 			c.waitRepaired(t, "start")
-			if err := c.nodes["n0"].StartCompute(8); err != nil {
+			if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 				t.Fatal(err)
 			}
 			c.waitWork(t, []string{tc.node})
@@ -70,7 +70,7 @@ func TestLeave(t *testing.T) {
 func TestFailureAfterLeave(t *testing.T) {
 	c := startCluster(t, topology.Tree(nodeIDs(7), 2))
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitWork(t, []string{"n2", "n4"})
@@ -92,7 +92,7 @@ func TestFailureAfterLeave(t *testing.T) {
 func TestLeaveDuringSnapshot(t *testing.T) {
 	c := startCluster(t, topology.Ring(nodeIDs(5)))
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 

@@ -1,6 +1,7 @@
 package node
 
 import (
+	"fmt"
 	"time"
 
 	"chandy-lamport-global-snapshot/internal/transport"
@@ -8,17 +9,19 @@ import (
 
 // Simulated crash (POST /kill) and return (POST /revive).
 //
-// A killed node keeps running, but it is cut off from the other nodes:
-// send drops every outgoing message, handle drops every incoming one
-// (still consumed, so nothing piles up in the queue), and step and
-// heartbeatTick do nothing. To the others it looks like a crash. The
-// REST API keeps working.
+// A killed node keeps running, but it is cut off from the other nodes
+// exactly like a crashed process or a switched-off machine: it stops
+// consuming its queue (StopConsuming), so the messages for it stay in
+// the queue on the broker; send drops every outgoing message; step and
+// heartbeatTick do nothing. The REST API keeps working.
 //
-// A revived node has lost its state, like a restarted process. It clears
-// the computation and the membership and joins again (join.go). The
-// others need nothing new: before they detected the failure, the
-// leader's onJoin removes the old member as failed (NODE_DOWN, rollback)
-// and adds it again; after it, this is an ordinary join.
+// A revived node has lost its state, like a restarted process. It
+// starts a new incarnation (fence.go), drops what waited in its queue
+// for the old one (Purge), consumes again, clears the computation and
+// the membership and joins again (join.go). The others need nothing
+// new: before they detected the failure, the leader's onJoin removes the
+// old member as failed (NODE_DOWN, rollback) and adds it again; after
+// it, this is an ordinary join.
 
 // Kill cuts the node off from the other nodes. Safe to call from other
 // goroutines.
@@ -36,6 +39,10 @@ func (n *Node) kill() error {
 		return ErrKilled
 	}
 	n.killed = true
+	n.msgs = nil // the event loop no longer reads the transport
+	if err := n.tr.StopConsuming(n.ID); err != nil {
+		n.log.Error("KILL stop consuming failed", "lc", n.clock.Now(), "err", err)
+	}
 	n.log.Info("KILLED", "lc", n.clock.Tick(), "leader", n.mem.leader, "neighbors", n.neighborList())
 	return nil
 }
@@ -65,8 +72,15 @@ func (n *Node) revive(via string) (string, error) {
 		return "", ErrNoVia
 	}
 
+	n.purgeQueue() // sent to the old incarnation, before consuming again
+	msgs, err := n.tr.Consume(n.ID)
+	if err != nil {
+		return "", fmt.Errorf("consume again: %w", err) // stays killed
+	}
 	n.killed = false
-	n.log.Info("REVIVED", "lc", n.clock.Tick(), "via", via)
+	n.msgs = msgs
+	n.newIncarnation()
+	n.log.Info("REVIVED", "lc", n.clock.Tick(), "via", via, "inc", n.inc)
 	n.clearState()
 	if _, err := n.startJoin(via); err != nil {
 		return "", err // cannot happen: the node is alone now
@@ -94,6 +108,7 @@ func (n *Node) clearState() {
 		n.abortSnapshot("revive")
 	}
 	n.app = AppState{}
+	n.compute = transport.Compute{} // the JOIN_ACK brings the current one
 	n.computeN = 0
 	n.waitingForWork, n.workRequestTo = false, ""
 	n.partials = make(map[int]*partialSnapshot)

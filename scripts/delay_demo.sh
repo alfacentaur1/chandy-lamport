@@ -4,8 +4,8 @@
 #
 # Usage: scripts/delay_demo.sh <node> <node> [...]
 #   e.g. scripts/delay_demo.sh 127.0.0.1:8081 127.0.0.1:8082 127.0.0.1:8083
-# The computation starts on the leader the first node knows (only the
-# leader accepts POST /compute), the first node starts the snapshots,
+# The computation starts on the first node (any node accepts POST
+# /compute), the first node starts the snapshots,
 # the second one is delayed. Environment: N (board size, default 6), DELAY (default
 # 1000ms), TIMEOUT (seconds per wait, default 600). Start the nodes first
 # (scripts/run.sh).
@@ -40,7 +40,7 @@ step "delay every message sent by $SLOW by $DELAY"
 call POST "$SLOW" "/setDelay?send=$DELAY&recv=0s&jitter=0s" || die "setDelay failed"
 show_logs "msg=DELAY_SET"
 
-step "compute N=$N on the leader (expected total $WANT)"
+step "compute N=$N on $FIRST (expected total $WANT)"
 compute "$FIRST" "$N" || die "computation not started"
 
 step "snapshots until one has boards in channels"

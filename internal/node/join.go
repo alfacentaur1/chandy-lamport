@@ -124,8 +124,10 @@ func (n *Node) onJoin(m transport.Msg) {
 	}
 	if n.mem.members[id] {
 		// Restarted before its failure was detected: its old state is
-		// gone, so handle it as a failure first (rollback follows).
+		// gone, so handle it as a failure first (rollback follows). The
+		// dead incarnation is the one before this JOIN's.
 		n.removeMember(id, true)
+		n.deadInc[id] = n.lastFrom[id].prev
 		n.broadcastNodeDown(id)
 	}
 	if n.snapshotActive() {
@@ -154,7 +156,6 @@ func (n *Node) onJoin(m transport.Msg) {
 		Order:     slices.Clone(n.mem.order),
 		Graph:     copyGraph(n.mem.graph),
 		Neighbors: nbs,
-		N:         n.computeN,
 	})
 	n.log.Info("NODE_JOINED", "lc", n.clock.Now(), "node", id, "neighbors", nbs, "members", n.memberList())
 }
@@ -243,20 +244,17 @@ func (n *Node) onJoinAck(m transport.Msg) {
 
 	n.epoch = m.Epoch
 	n.epochMembers = n.memberList()
-	n.computeN = m.N
+	n.compute = m.Compute // nothing to drop: a joining node has no work
+	n.computeN = m.Compute.N
 	if len(n.app.Pending) == 0 {
-		n.app.N = m.N
+		n.app.N = m.Compute.N
 	}
 
 	close(n.joining.done)
 	n.joining = nil
 	n.log.Info("JOINED", "lc", n.clock.Tick(), "leader", m.From, "neighbors", n.neighborList(),
-		"epoch", n.epoch, "n", m.N)
+		"epoch", n.epoch, "compute", n.compute.String())
 
 	// Messages from the new neighbors that came before the ACK.
-	waiting := n.deferred
-	n.deferred = nil
-	for _, d := range waiting {
-		n.dispatch(d)
-	}
+	n.replayDeferred()
 }

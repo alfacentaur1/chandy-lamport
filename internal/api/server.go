@@ -109,8 +109,9 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, statusResponse{Status: st, Delays: s.currentDelays()})
 }
 
-// compute starts the n-queens computation on this node, which must be
-// the leader (409 NOT_LEADER with the leader's ID otherwise).
+// compute starts the n-queens computation on this node. Any node can
+// start one; it spreads to the others by itself (COMPUTE_START). The
+// answer carries the computation's ID, the Lamport timestamp of its start.
 //
 //	POST /compute?n=8
 func (s *Server) compute(w http.ResponseWriter, r *http.Request) {
@@ -119,11 +120,12 @@ func (s *Server) compute(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
-	if err := s.node.StartCompute(size); err != nil {
+	c, err := s.node.StartCompute(size)
+	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"started": true, "n": size})
+	writeJSON(w, http.StatusOK, map[string]any{"started": true, "n": size, "compute": c})
 }
 
 // snapshot starts a Chandy-Lamport snapshot with this node as the

@@ -19,7 +19,6 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -84,19 +83,15 @@ func run() error {
 	}
 	defer logFile.Close()
 
-	amqpURL := os.Getenv("AMQP_URL")
-	if amqpURL == "" {
-		return errors.New("AMQP_URL is not set")
-	}
-	u, err := url.Parse(amqpURL)
+	cfg, urls, err := transport.RabbitConfigFromEnv()
 	if err != nil {
-		return errors.New("AMQP_URL is not a valid URL") // err would contain the password
+		return err
 	}
-	log.Info("connecting to RabbitMQ", "lc", 0, "url", u.Redacted()) // before the clock starts
+	log.Info("connecting to RabbitMQ", "lc", 0, "urls", urls, "queueType", cfg.QueueType) // before the clock starts
 
-	tr, err := transport.NewRabbit(amqpURL)
+	tr, err := transport.NewRabbit(cfg, log)
 	if err != nil {
-		return fmt.Errorf("connect to RabbitMQ: %w", err)
+		return err
 	}
 	defer tr.Close()
 

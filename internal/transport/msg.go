@@ -2,14 +2,17 @@
 // layer used by nodes to communicate.
 package transport
 
+import "fmt"
+
 // MsgType identifies the kind of message.
 type MsgType string
 
 // Message types.
 const (
 	// Computation (n-queens).
-	TypeTask        MsgType = "TASK"         // one or more boards handed to a neighbor
-	TypeWorkRequest MsgType = "WORK_REQUEST" // "I have no work, send me some"
+	TypeComputeStart MsgType = "COMPUTE_START" // flooded along the edges: a new computation (Compute) started
+	TypeTask         MsgType = "TASK"          // one or more boards handed to a neighbor
+	TypeWorkRequest  MsgType = "WORK_REQUEST"  // "I have no work, send me some"
 
 	// Snapshot (Chandy-Lamport).
 	TypeMark           MsgType = "MARK"
@@ -19,6 +22,7 @@ const (
 	TypeHeartbeat    MsgType = "HEARTBEAT"     // node -> leader, carries the node's neighbors and work counters
 	TypeHeartbeatAck MsgType = "HEARTBEAT_ACK" // leader -> node, carries the live members, the graph and termination
 	TypeNodeDown     MsgType = "NODE_DOWN"     // leader -> all, Node is the dead node
+	TypeFenced       MsgType = "FENCED"        // leader -> a node it declared dead that still talks: restart and join again
 
 	// Bully election, also sent directly to node IDs. Nodes are ranked
 	// by the succession order (Order), not by ID.
@@ -50,16 +54,20 @@ type Msg struct {
 	From       string              `json:"from"`                 // sender ID (IP:port) - unique
 	Type       MsgType             `json:"type"`                 // message type
 	Clock      int                 `json:"clock"`                // Lamport timestamp
+	Inc        int64               `json:"inc,omitempty"`        // sender's incarnation (start time in ns, new after /revive or FENCED)
+	Seq        uint64              `json:"seq,omitempty"`        // sender's message number in its incarnation, 1, 2, ...: duplicates are dropped
+	Compute    Compute             `json:"compute,omitzero"`     // computation the message belongs to (TASK, WORK_REQUEST, MARK, SNAPSHOT_RESULT, COMPUTE_START, HEARTBEAT, HEARTBEAT_ACK, JOIN_ACK, ROLLBACK, KEEPER_SYNC)
 	Epoch      int                 `json:"epoch,omitempty"`      // TASK, WORK_REQUEST, MARK, SNAPSHOT_RESULT, ROLLBACK, JOIN_ACK: epoch of the sender; KEEPER_SYNC: of the snapshot
 	SnapshotID int                 `json:"snapshotId,omitempty"` // MARK, KEEPER_SYNC, and to discard stale messages
 	Boards     [][]int             `json:"boards,omitempty"`     // TASK: boards handed over; ROLLBACK: boards of dead nodes
 	Neighbors  []string            `json:"neighbors,omitempty"`  // HEARTBEAT: sender's neighbors; JOIN_ACK: new node's neighbors
-	N          int                 `json:"n,omitempty"`          // TASK, ROLLBACK, JOIN_ACK, HEARTBEAT (with Pending), HEARTBEAT_ACK: board size
+	N          int                 `json:"n,omitempty"`          // TASK, ROLLBACK: board size
 	Snapshot   *SnapshotResult     `json:"snapshot,omitempty"`   // SNAPSHOT_RESULT, ROLLBACK: the receiver's saved part
 	Members    []string            `json:"members,omitempty"`    // HEARTBEAT_ACK, JOIN_ACK, SNAPSHOT_RESULT, ROLLBACK: live nodes; KEEPER_SYNC: the keepers
 	Order      []string            `json:"order,omitempty"`      // HEARTBEAT_ACK, JOIN_ACK: succession order (who becomes leader after whom)
 	Node       string              `json:"node,omitempty"`       // NODE_DOWN, NODE_LEFT, CONNECT, LEAVE: that node; JOIN: via; JOIN_REDIRECT: the leader
 	Down       []string            `json:"down,omitempty"`       // HEARTBEAT_ACK: nodes the leader declared dead
+	DeadInc    int64               `json:"deadInc,omitempty"`    // NODE_DOWN: the incarnation of Node that died; its messages are dropped from now on
 	Graph      map[string][]string `json:"graph,omitempty"`      // HEARTBEAT_ACK, JOIN_ACK: leader's copy of the graph
 	Solutions  int                 `json:"solutions,omitempty"`  // ROLLBACK: solutions of dead nodes; TASK: solutions of a leaving node; HEARTBEAT_ACK: total after termination
 	Pending    int                 `json:"pending,omitempty"`    // HEARTBEAT: boards waiting at the sender
@@ -67,6 +75,49 @@ type Msg struct {
 	Terminated bool                `json:"terminated,omitempty"` // HEARTBEAT_ACK: the leader detected termination
 
 	Parts map[string]SnapshotResult `json:"parts,omitempty"` // KEEPER_SYNC: every node's part of the snapshot
+}
+
+// Compute identifies one computation: the Lamport timestamp of its
+// start (Clock, Node) and its board size N. Any node can start one; the
+// timestamps order all computations totally and consistently with
+// causality, so every node keeps the newest one it has heard of.
+type Compute struct {
+	Clock int    `json:"clock"` // Lamport time of the start on Node
+	Node  string `json:"node"`  // node that started it
+	N     int    `json:"n"`     // board size
+}
+
+// Compare orders computations by their Lamport timestamp (Clock, then
+// Node): -1 if c is older than o, +1 if newer, 0 if the same. The zero
+// Compute (no computation) is older than every other.
+func (c Compute) Compare(o Compute) int {
+	switch {
+	case c.Clock != o.Clock:
+		return cmpInt(c.Clock, o.Clock)
+	case c.Node < o.Node:
+		return -1
+	case c.Node > o.Node:
+		return 1
+	}
+	return 0
+}
+
+// IsZero reports whether c is no computation.
+func (c Compute) IsZero() bool { return c == Compute{} }
+
+// String returns c as "clock@node/n=N", e.g. "17@10.0.0.5:8081/n=8", or "none".
+func (c Compute) String() string {
+	if c.IsZero() {
+		return "none"
+	}
+	return fmt.Sprintf("%d@%s/n=%d", c.Clock, c.Node, c.N)
+}
+
+func cmpInt(a, b int) int {
+	if a < b {
+		return -1
+	}
+	return 1
 }
 
 // SnapshotResult is one node's part of a global snapshot: its saved

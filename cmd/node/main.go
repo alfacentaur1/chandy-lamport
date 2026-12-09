@@ -4,6 +4,10 @@
 //
 //	AMQP_URL=amqp://user:pass@localhost:5672/ node -id 10.0.0.5:8081 -neighbors 10.0.0.6:8081 [-v]
 //
+// AMQP_URL may list the brokers of a RabbitMQ cluster, separated by
+// commas; the node reconnects to another one when its broker fails.
+// AMQP_QUEUE_TYPE is quorum (default) or classic.
+//
 // Instead of -neighbors, -topology topologies/ring5.json takes the
 // neighbors of -id from a topology file. -join 10.0.0.6:8081 starts a
 // node without neighbors that joins a running system through that node;
@@ -20,7 +24,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -34,8 +37,8 @@ import (
 	"chandy-lamport-global-snapshot/internal/transport"
 )
 
-// computeWait is how long -compute waits for the election to choose a
-// leader before it gives up.
+// computeWait is how long -compute waits for the join (-join) to
+// finish before it gives up.
 const computeWait = 15 * time.Second
 
 func main() {
@@ -57,7 +60,7 @@ func run() error {
 	sendDelay := flag.Duration("send-delay", 0, "delay before each message is sent, e.g. 200ms")
 	recvDelay := flag.Duration("recv-delay", 0, "delay before each received message is handled")
 	jitter := flag.Duration("jitter", 0, "random extra delay up to this value, added to both")
-	compute := flag.Int("compute", 0, "start computing n-queens for this board size (only on the leader)")
+	compute := flag.Int("compute", 0, "start computing n-queens for this board size on this node")
 	flag.Parse()
 
 	if *id == "" {
@@ -92,20 +95,15 @@ func run() error {
 	}
 	defer logFile.Close()
 
-	amqpURL := os.Getenv("AMQP_URL")
-	if amqpURL == "" {
-		return errors.New("AMQP_URL is not set")
-	}
-	u, err := url.Parse(amqpURL)
+	cfg, urls, err := transport.RabbitConfigFromEnv()
 	if err != nil {
-		// Do not wrap err: its text contains the URL with the password.
-		return errors.New("AMQP_URL is not a valid URL")
+		return err
 	}
-	log.Info("connecting to RabbitMQ", "lc", 0, "url", u.Redacted()) // the node and its clock do not exist yet
+	log.Info("connecting to RabbitMQ", "lc", 0, "urls", urls, "queueType", cfg.QueueType) // the node and its clock do not exist yet
 
-	rabbit, err := transport.NewRabbit(amqpURL)
+	rabbit, err := transport.NewRabbit(cfg, log)
 	if err != nil {
-		return fmt.Errorf("connect to RabbitMQ: %w", err)
+		return err
 	}
 	// The delay layer sits between the node and RabbitMQ; its Close
 	// also closes the RabbitMQ connection.
@@ -119,6 +117,7 @@ func run() error {
 
 	n := node.New(*id, neighbors, tr, log)
 	tr.SetClock(n.Clock)
+	rabbit.SetClock(n.Clock)
 	if graph != nil {
 		n.SetGraph(graph) // every node knows the whole graph and all members
 	}
@@ -146,14 +145,14 @@ func run() error {
 
 	if *compute > 0 {
 		// StartCompute waits until the event loop runs it, so it has
-		// to be called from its own goroutine, before Run blocks. Only
-		// the leader starts a computation; until the election has
-		// chosen one, try again.
+		// to be called from its own goroutine, before Run blocks. Any
+		// node can start a computation; a joining node waits for its
+		// JOIN_ACK first.
 		go func() {
-			err := n.StartCompute(*compute)
-			for deadline := time.Now().Add(computeWait); errors.Is(err, node.ErrNoLeader) && time.Now().Before(deadline); {
+			_, err := n.StartCompute(*compute)
+			for deadline := time.Now().Add(computeWait); errors.Is(err, node.ErrJoining) && time.Now().Before(deadline); {
 				time.Sleep(500 * time.Millisecond)
-				err = n.StartCompute(*compute)
+				_, err = n.StartCompute(*compute)
 			}
 			if err != nil {
 				log.Warn("compute not started", "lc", n.Clock(), "err", err)

@@ -138,3 +138,45 @@ func TestDelayDoesNotLimitThroughput(t *testing.T) {
 		t.Errorf("%d messages took %v, delays must not add up", count, took)
 	}
 }
+
+// After StopConsuming nothing is taken from the inner queue; Purge drops
+// it and the messages waiting for their receive delay; Consume resumes
+// on the same channel.
+func TestDelayStopPurgeResume(t *testing.T) {
+	mem := NewMemory(0)
+	d := NewDelay(mem, slog.New(slog.DiscardHandler))
+	defer d.Close()
+	d.SetDelays(0, 100*time.Millisecond, 0)
+	in, _ := d.Consume("B")
+
+	mem.Send("B", Msg{From: "A", Clock: 0}) // waits for the receive delay
+	time.Sleep(20 * time.Millisecond)
+	if err := d.StopConsuming("B"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		mem.Send("B", Msg{From: "A", Clock: i})
+	}
+	time.Sleep(20 * time.Millisecond)
+	if got := mem.Queued("B"); got < 2 {
+		t.Fatalf("Queued = %d, want the messages left in the inner queue", got)
+	}
+
+	if err := d.Purge("B"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := d.Consume("B")
+	if err != nil || again != in {
+		t.Fatalf("Consume after StopConsuming: %v, same channel %v", err, again == in)
+	}
+	expectNone(t, in)
+	mem.Send("B", Msg{From: "A", Clock: 10})
+	select {
+	case m := <-in:
+		if m.Clock != 10 {
+			t.Errorf("got message %d, want 10", m.Clock)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no message after Consume")
+	}
+}

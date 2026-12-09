@@ -1,7 +1,70 @@
+# RabbitMQ cluster of three brokers for high availability.
+#
+# The node queues are quorum queues (AMQP_QUEUE_TYPE, default quorum):
+# replicated on all three brokers with Raft, they keep working and lose
+# no confirmed message while a majority (2 of 3) of the brokers runs.
+# The nodes get all brokers in AMQP_URL, separated by commas, and
+# reconnect to another one when theirs fails:
+#
+#   AMQP_URL=amqp://USER:PASS@localhost:5672/,amqp://USER:PASS@localhost:5673/,amqp://USER:PASS@localhost:5674/
+#
+# .env holds RABBITMQ_DEFAULT_USER, RABBITMQ_DEFAULT_PASS (and AMQP_URL
+# for scripts/run.sh); RABBITMQ_CLUSTER_COOKIE there replaces the default
+# Erlang cookie.
+#
+#   docker compose up -d --remove-orphans   # start (removes the old single "rabbitmq")
+#   docker compose stop rabbit1             # fail one broker: the nodes move to another
+#   docker compose start rabbit1            # it joins the cluster again
+#   docker compose down -v                  # stop and delete the queues
+
+x-rabbit: &rabbit
+  image: rabbitmq:4.1-management
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    RABBITMQ_CLUSTER_COOKIE: ${RABBITMQ_CLUSTER_COOKIE:-chandy-lamport-cluster-cookie}
+  entrypoint: ["/bin/sh", "/etc/rabbitmq/entrypoint.sh"]
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+    interval: 10s
+    timeout: 10s
+    retries: 12
+
 services:
-  rabbitmq:
-    image: rabbitmq:3-management
-    env_file: .env
+  rabbit1:
+    <<: *rabbit
+    hostname: rabbit1
     ports:
       - "5672:5672"
       - "15672:15672"
+    volumes:
+      - rabbit1-data:/var/lib/rabbitmq
+      - ./deploy/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-cluster.conf:ro
+      - ./deploy/rabbitmq/entrypoint.sh:/etc/rabbitmq/entrypoint.sh:ro
+  rabbit2:
+    <<: *rabbit
+    hostname: rabbit2
+    ports:
+      - "5673:5672"
+      - "15673:15672"
+    volumes:
+      - rabbit2-data:/var/lib/rabbitmq
+      - ./deploy/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-cluster.conf:ro
+      - ./deploy/rabbitmq/entrypoint.sh:/etc/rabbitmq/entrypoint.sh:ro
+  rabbit3:
+    <<: *rabbit
+    hostname: rabbit3
+    ports:
+      - "5674:5672"
+      - "15674:15672"
+    volumes:
+      - rabbit3-data:/var/lib/rabbitmq
+      - ./deploy/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-cluster.conf:ro
+      - ./deploy/rabbitmq/entrypoint.sh:/etc/rabbitmq/entrypoint.sh:ro
+
+volumes:
+  rabbit1-data:
+  rabbit2-data:
+  rabbit3-data:

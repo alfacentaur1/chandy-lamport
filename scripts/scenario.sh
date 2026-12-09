@@ -4,8 +4,8 @@
 #
 # Usage: scripts/scenario.sh <node> [<node> ...]
 #   e.g. scripts/scenario.sh 127.0.0.1:8081 127.0.0.1:8082
-# The computation starts on the leader the first node knows (only the
-# leader accepts POST /compute); the first node starts the snapshots.
+# The computation and the snapshots start on the first node (any node
+# accepts POST /compute).
 # Environment: N (board size, default 8), SNAPSHOTS (default 3), PAUSE
 # (seconds between snapshots, default 2).
 set -euo pipefail
@@ -22,7 +22,7 @@ step "status before"
 status_all "${NODES[@]}"
 mark_logs
 
-step "compute n=$N on the leader (asked $INITIATOR)"
+step "compute n=$N on $INITIATOR"
 compute "$INITIATOR" "$N" || die "computation not started"
 
 for _ in $(seq "$SNAPSHOTS"); do

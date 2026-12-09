@@ -61,6 +61,28 @@ func (c *countingTransport) Consume(id string) (<-chan transport.Msg, error) {
 	return c.Transport.Consume(id)
 }
 
+// StopConsuming, Purge and Connected go to the node's own transport too.
+func (c *countingTransport) StopConsuming(id string) error {
+	if r, ok := c.routes[id]; ok {
+		return r.StopConsuming(id)
+	}
+	return c.Transport.StopConsuming(id)
+}
+
+func (c *countingTransport) Purge(id string) error {
+	if r, ok := c.routes[id]; ok {
+		return r.Purge(id)
+	}
+	return c.Transport.Purge(id)
+}
+
+func (c *countingTransport) Connected(id string) bool {
+	if r, ok := c.routes[id]; ok {
+		return r.Connected(id)
+	}
+	return c.Transport.Connected(id)
+}
+
 // sentFrom returns how many messages node id sent.
 func (c *countingTransport) sentFrom(id string) int {
 	c.mu.Lock()
@@ -193,7 +215,7 @@ func runTopology(t *testing.T, g topology.Graph, starter string, seed uint64) {
 	first := nodes[starter]
 	single := len(g) == 1
 
-	if err := nodes[topology.IDs(g)[0]].StartCompute(8); err != nil { // the leader
+	if _, err := nodes[topology.IDs(g)[0]].StartCompute(8); err != nil { // the leader
 		t.Fatalf("StartCompute: %v", err)
 	}
 

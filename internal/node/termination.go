@@ -54,11 +54,15 @@ func (n *Node) nextSnapshotID() int {
 	return id + 1
 }
 
-// noteReport stores the work counters of a HEARTBEAT on the leader. A
-// member with boards means new work: a terminated leader resumes. A
-// leader that knows of no computation (e.g. a new one after a failure)
-// takes N from the report.
+// noteReport stores the work counters of a HEARTBEAT on the leader.
+// Reports of another computation are not stored: the sender is about
+// to take ours over (or we take over its newer one in onHeartbeat), and
+// its counters say nothing about ours. A member with boards means new
+// work: a terminated leader resumes.
 func (n *Node) noteReport(m transport.Msg) {
+	if m.Compute != n.compute {
+		return
+	}
 	if n.term.reports == nil {
 		n.term.reports = make(map[string][]workReport)
 	}
@@ -66,12 +70,6 @@ func (n *Node) noteReport(m transport.Msg) {
 	n.term.reports[m.From] = r[max(0, len(r)-2):]
 	if m.Pending > 0 && n.term.terminated {
 		n.resume("node", m.From)
-		if m.N > 0 {
-			n.computeN = m.N // the new computation's board size
-		}
-	}
-	if m.N > 0 && n.computeN == 0 {
-		n.computeN = m.N
 	}
 }
 
@@ -132,20 +130,19 @@ func (n *Node) checkTermination() {
 		"snapshot", n.lastComplete.id, "epoch", n.epoch)
 }
 
-// onTerminationAck applies the leader's termination flag and N from a
-// HEARTBEAT_ACK. A node that has boards ignores an old Terminated. N of
-// a running computation is taken at once, so every node (above all the
-// successor) knows it one heartbeat after the leader started it, and a
-// rollback after the leader's failure can restart it.
+// onTerminationAck applies the leader's termination flag from a
+// HEARTBEAT_ACK, if it is about our computation (onHeartbeatAck has
+// taken over a newer one before). A node that has boards ignores an
+// old Terminated.
 func (n *Node) onTerminationAck(m transport.Msg) {
+	if m.Compute != n.compute {
+		return
+	}
 	switch {
 	case m.Terminated && !n.term.terminated && len(n.app.Pending) == 0:
 		n.setTerminated(true, m.Solutions, "COMPUTATION_TERMINATED")
 	case !m.Terminated && n.term.terminated:
 		n.resume("leader", m.From)
-	}
-	if m.N > 0 && !m.Terminated && n.computeN != m.N {
-		n.computeN = m.N
 	}
 }
 

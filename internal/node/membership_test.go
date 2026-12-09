@@ -33,6 +33,7 @@ var testTiming = timing{testHeartbeat, testTimeout, testElection}
 type cluster struct {
 	g      topology.Graph
 	tr     *countingTransport
+	mem    *transport.Memory    // the network under tr (Disconnect, Queued)
 	inbox  <-chan transport.Msg // collector's messages
 	nodes  map[string]*Node
 	cancel map[string]context.CancelFunc
@@ -83,6 +84,7 @@ func startClusterWith(t *testing.T, g topology.Graph, tr transport.Transport, me
 	t.Helper()
 	c := &cluster{
 		g:      g,
+		mem:    mem,
 		tm:     tm,
 		tr:     newCountingTransport(tr),
 		nodes:  make(map[string]*Node),
@@ -288,6 +290,7 @@ func TestLeaderAndNextDown(t *testing.T) {
 	})
 }
 
+// An old leader that restarts does not take the leadership back.
 func TestOldLeaderRestarts(t *testing.T) {
 	forGraphs(t, func(t *testing.T, c *cluster) {
 		waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
@@ -295,10 +298,21 @@ func TestOldLeaderRestarts(t *testing.T) {
 		c.stop("n0")
 		waitFor(t, "new leader n1", func() bool { return c.agree("n1") }, c)
 
-		// n0 comes back with a fresh state, runs its election and,
-		// as the smallest ID, takes the leadership back.
+		// n0 comes back with a fresh state (like a process restarted
+		// with -topology instead of -join) and, as the first in the
+		// order, announces itself as the leader. The others know it is
+		// dead and drop that; the leader n1 fences it, so it joins again
+		// at the end of the succession order and n1 stays the leader.
+		// (Before, n0 took the leadership back: a joining node never does,
+		// and a node coming back after a failure now always joins.)
 		c.start("n0")
-		waitFor(t, "n0 leader again", func() bool { return c.agree("n0") }, c)
+		waitFor(t, "n0 member again, n1 still leader", func() bool { return c.agree("n1") }, c)
+		if len(c.events.find("FENCED")) == 0 {
+			t.Error("n0 was not fenced")
+		}
+		if st, _ := c.nodes["n1"].Status(); slices.Index(st.Order, "n0") < slices.Index(st.Order, "n1") {
+			t.Errorf("succession order %v, want n0 after n1", st.Order)
+		}
 	})
 }
 
@@ -355,7 +369,7 @@ func TestComputeWithElection(t *testing.T) {
 			nodes = append(nodes, c.nodes[id])
 		}
 
-		if err := c.nodes["n0"].StartCompute(8); err != nil {
+		if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 			t.Fatal(err)
 		}
 		var cur totals
@@ -392,7 +406,7 @@ func TestNoFalseFailuresAtDelayLimit(t *testing.T) {
 			c := startClusterDelayTiming(t, gr.g, send, jitter, tm)
 			waitFor(t, "agreement on n0", func() bool { return c.agree("n0") }, c)
 
-			if err := c.nodes["n0"].StartCompute(8); err != nil {
+			if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 				t.Fatal(err)
 			}
 			// Nothing to wait for: let ~100 heartbeat intervals pass.

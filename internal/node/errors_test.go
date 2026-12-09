@@ -38,11 +38,11 @@ func startNode(t *testing.T, neighbors ...string) (*Node, func()) {
 func TestStartComputeErrors(t *testing.T) {
 	n, _ := startNode(t)
 
-	if err := n.StartCompute(8); err != nil {
+	if _, err := n.StartCompute(8); err != nil {
 		t.Fatalf("first StartCompute: %v", err)
 	}
 	// One step every 500 ms, so the node still has work.
-	if err := n.StartCompute(8); !errors.Is(err, ErrComputeRunning) {
+	if _, err := n.StartCompute(8); !errors.Is(err, ErrComputeRunning) {
 		t.Errorf("second StartCompute: got %v, want ErrComputeRunning", err)
 	}
 }
@@ -75,7 +75,7 @@ func TestStoppedNode(t *testing.T) {
 	n, stop := startNode(t)
 	stop()
 
-	if err := n.StartCompute(8); !errors.Is(err, ErrStopped) {
+	if _, err := n.StartCompute(8); !errors.Is(err, ErrStopped) {
 		t.Errorf("StartCompute: got %v, want ErrStopped", err)
 	}
 	if err := n.StartSnapshot(1); !errors.Is(err, ErrStopped) {

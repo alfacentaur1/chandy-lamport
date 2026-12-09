@@ -108,3 +108,36 @@ func TestOpenAPIStatusFields(t *testing.T) {
 		t.Errorf("status fields differ:\n  docs/openapi.yaml %v\n  GET /status       %v", spec, got)
 	}
 }
+
+// The error codes in the Error schema of the spec are exactly the codes
+// writeErr (errors.go) can return.
+func TestOpenAPIErrorCodes(t *testing.T) {
+	spec, err := os.ReadFile(specFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The enum list: "- CODE  # status" lines after "enum:" in the Error schema.
+	block := regexp.MustCompile(`(?s)Error:\n.*?enum:\n(.*?)\n\s*message:`).FindSubmatch(spec)
+	if block == nil {
+		t.Fatal("no enum in the Error schema of the spec")
+	}
+	var inSpec []string
+	for _, m := range regexp.MustCompile(`-\s+([A-Z_]+)`).FindAllSubmatch(block[1], -1) {
+		inSpec = append(inSpec, string(m[1]))
+	}
+
+	src, err := os.ReadFile("errors.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inCode []string
+	for _, m := range regexp.MustCompile(`, "([A-Z_]+)", `).FindAllSubmatch(src, -1) {
+		inCode = append(inCode, string(m[1]))
+	}
+	slices.Sort(inSpec)
+	slices.Sort(inCode)
+	inCode = slices.Compact(inCode)
+	if !slices.Equal(inSpec, inCode) {
+		t.Errorf("error codes differ:\n  docs/openapi.yaml %v\n  errors.go         %v", inSpec, inCode)
+	}
+}

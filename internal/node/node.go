@@ -28,6 +28,7 @@ type Node struct {
 	Neighbors map[string]bool
 
 	tr             transport.Transport
+	msgs           <-chan transport.Msg // from the transport; nil while killed, so nothing is taken from the queue
 	log            *slog.Logger
 	clock          logging.Clock
 	cmds           chan func()   // work submitted by other goroutines
@@ -65,6 +66,18 @@ type Node struct {
 	term termination // termination detection and work request backoff (termination.go)
 
 	killed bool // POST /kill: no messages in or out, no ticks (kill.go)
+
+	// Computation started on any node (compute.go).
+	compute transport.Compute // newest computation this node knows, zero = none
+
+	// Incarnations, duplicates and the connection (fence.go).
+	inc        int64                // incarnation: creation time in ns, new after /revive and FENCED
+	seq        uint64               // number of the last message sent in this incarnation
+	lastFrom   map[string]msgOrder  // newest message seen per sender
+	deadInc    map[string]int64     // per node, the newest incarnation known to be dead
+	netUp      bool                 // the transport is connected
+	netDownAt  time.Time            // when the connection was lost
+	fencedSent map[string]time.Time // leader: when FENCED last went to a node
 }
 
 // New creates a node with the given ID and neighbors. It does not
@@ -90,7 +103,13 @@ func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger
 		},
 		elect:    election{timeout: defaultElectionTimeout},
 		partials: make(map[int]*partialSnapshot),
+
+		lastFrom:   make(map[string]msgOrder),
+		deadInc:    make(map[string]int64),
+		netUp:      true,
+		fencedSent: make(map[string]time.Time),
 	}
+	n.newIncarnation()
 	// Without a topology file the node knows only itself and its neighbors.
 	g := map[string][]string{id: neighbors}
 	for _, nb := range neighbors {
@@ -106,10 +125,16 @@ func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger
 func (n *Node) Run(ctx context.Context) error {
 	defer close(n.stopped)
 
+	if n.joinVia != "" {
+		// A node that joins at start may be a restart of a crashed one:
+		// what waits in its queue was sent to the previous incarnation.
+		n.purgeQueue()
+	}
 	msgs, err := n.tr.Consume(n.ID) // rabbitmq sub
 	if err != nil {
 		return err
 	}
+	n.msgs = msgs
 
 	ticker := time.NewTicker(n.stepInterval)
 	defer ticker.Stop()
@@ -126,7 +151,7 @@ func (n *Node) Run(ctx context.Context) error {
 
 	for { // same as while true
 		select { // wait for event
-		case m, ok := <-msgs: // msg arrived
+		case m, ok := <-n.msgs: // msg arrived; never while killed (n.msgs is nil)
 			if !ok {
 				n.log.Error("STOP transport closed", "lc", n.clock.Tick())
 				return errors.New("transport closed")
@@ -182,38 +207,56 @@ func (n *Node) Do(f func()) bool {
 	}
 }
 
-// send stamps m with the node ID, the logical time and, for messages
-// that belong to an epoch, the current epoch, and sends it.
+// send stamps m with the node ID, the logical time, the incarnation
+// and message number, for messages that belong to an epoch the current
+// epoch, and for messages of a computation the computation (unless m
+// already carries one, e.g. forwarded boards), and sends it.
 func (n *Node) send(to string, m transport.Msg) {
 	if n.dropKilled(m, "out") {
 		return
 	}
 	m.From = n.ID
 	m.Clock = n.clock.Tick()
+	n.seq++
+	m.Inc, m.Seq = n.inc, n.seq
 	switch m.Type {
 	case transport.TypeTask, transport.TypeWorkRequest, transport.TypeMark, transport.TypeSnapshotResult:
 		m.Epoch = n.epoch
 	}
+	if carriesCompute(m.Type) && m.Compute.IsZero() {
+		m.Compute = n.compute
+	}
 
 	if err := n.tr.Send(to, m); err != nil {
-		n.log.Error("SEND failed", "lc", m.Clock, "to", to, "type", m.Type, "err", err)
+		level := slog.LevelError
+		if errors.Is(err, transport.ErrDisconnected) {
+			level = slog.LevelDebug // expected until the connection is back (TRANSPORT_DOWN)
+		}
+		n.log.Log(context.Background(), level, "SEND failed", "lc", m.Clock, "to", to, "type", m.Type, "seq", m.Seq, "err", err)
 		return
 	}
-	n.log.Debug("SEND", "lc", m.Clock, "to", to, "type", m.Type)
+	n.log.Debug("SEND", "lc", m.Clock, "to", to, "type", m.Type, "inc", m.Inc, "seq", m.Seq)
 }
 
-// handle processes one received message.
+// handle processes one received message: a duplicate or a message of
+// an older incarnation of its sender is dropped, otherwise the Lamport
+// clock takes the message's time into account and it is dispatched.
 func (n *Node) handle(m transport.Msg) {
 	if n.dropKilled(m, "in") {
-		return // consumed, so nothing piles up in the queue
+		return // cannot happen: a killed node does not read its queue
+	}
+	if !n.firstDelivery(m) {
+		return
 	}
 	lc := n.clock.Update(m.Clock)
-	n.log.Debug("RECV", "lc", lc, "from", m.From, "type", m.Type)
+	n.log.Debug("RECV", "lc", lc, "from", m.From, "type", m.Type, "inc", m.Inc, "seq", m.Seq)
 	n.dispatch(m)
 }
 
 // dispatch calls the handler for m. Computation and snapshot messages
-// are handled only in their own epoch (epochCurrent).
+// are handled only in their own computation (computeCurrent) and epoch
+// (epochCurrent). Messages from a node this node knows to be dead are
+// dropped (the leader tells it with FENCED), except JOIN: it comes back.
 func (n *Node) dispatch(m transport.Msg) {
 	if n.joining != nil && m.Type != transport.TypeJoinRedirect && m.Type != transport.TypeJoinAck {
 		n.holdWhileJoining(m)
@@ -223,30 +266,47 @@ func (n *Node) dispatch(m transport.Msg) {
 		n.dispatchLeaving(m)
 		return
 	}
+	if n.mem.down[m.From] && m.Type != transport.TypeJoin {
+		n.fromDeadNode(m)
+		return
+	}
 
 	switch m.Type {
+	case transport.TypeComputeStart:
+		n.onComputeStart(m)
 	case transport.TypeWorkRequest:
-		if n.epochCurrent(m) {
+		if n.computeCurrent(m) && n.epochCurrent(m) {
 			n.recordIfNeeded(m)
 			n.onWorkRequest(m)
 		}
 	case transport.TypeTask:
-		if n.epochCurrent(m) {
+		if n.computeCurrent(m) && n.epochCurrent(m) {
 			n.recordIfNeeded(m)
 			n.onTask(m)
 		}
 	case transport.TypeMark:
+		// Not filtered by computation: a snapshot covers whatever the
+		// nodes hold, and its results carry the computation of the
+		// saved state (the keepers drop results of other ones).
 		if n.epochCurrent(m) {
 			n.onMark(m)
 		}
 	case transport.TypeSnapshotResult:
-		if n.epochCurrent(m) {
+		if n.computeCurrent(m) && n.epochCurrent(m) {
 			n.onSnapshotResult(m)
 		}
 	case transport.TypeRollback:
+		if !slices.Contains(m.Members, n.ID) {
+			n.restart(m.From, "ROLLBACK without this node: declared dead")
+			return
+		}
 		n.onRollback(m)
 	case transport.TypeKeeperSync:
-		n.onKeeperSync(m)
+		if n.computeCurrent(m) {
+			n.onKeeperSync(m)
+		}
+	case transport.TypeFenced:
+		n.onFenced(m)
 	case transport.TypeJoin:
 		n.onJoin(m)
 	case transport.TypeJoinRedirect:

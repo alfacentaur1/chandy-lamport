@@ -209,6 +209,7 @@ func (n *Node) startRollback() {
 	for _, to := range members {
 		m := transport.Msg{
 			Type:       transport.TypeRollback,
+			Compute:    n.compute,
 			Epoch:      epoch,
 			SnapshotID: snap.id,
 			N:          size,
@@ -243,6 +244,16 @@ func (n *Node) onRollback(m transport.Msg) {
 	n.epoch = m.Epoch
 	n.epochMembers = m.Members
 	n.needRollback = false
+	if m.Compute.Compare(n.compute) < 0 {
+		// The leader has not heard of our newer computation yet (it
+		// started at the same time on another node): enter the epoch,
+		// keep our state; the leader takes the newer one over soon.
+		n.log.Info("ROLLBACK of an older computation, state kept", "lc", n.clock.Tick(), "epoch", n.epoch,
+			"compute", m.Compute.String(), "current", n.compute.String())
+		n.replayDeferred()
+		return
+	}
+	n.compute = m.Compute
 	n.partials = make(map[int]*partialSnapshot) // results of the old epoch
 	n.clearReports()                            // counters changed, wait for fresh reports
 	if n.snapshotActive() {
@@ -271,8 +282,12 @@ func (n *Node) onRollback(m transport.Msg) {
 
 	n.log.Info("ROLLBACK_APPLIED", "lc", n.clock.Tick(), "epoch", n.epoch, "snapshot", m.SnapshotID,
 		"pending", len(st.Pending), "solutions", st.Solutions, "assigned", len(m.Boards))
+	n.replayDeferred()
+}
 
-	// Messages that arrived before this ROLLBACK.
+// replayDeferred dispatches the messages that waited for the current
+// epoch (or for the JOIN_ACK).
+func (n *Node) replayDeferred() {
 	waiting := n.deferred
 	n.deferred = nil
 	for _, d := range waiting {

@@ -15,7 +15,7 @@ import (
 func runTwoKeepersDie(t *testing.T, g topology.Graph, first, second, synced string) {
 	c := startClusterDelay(t, g, 2*time.Millisecond, 2*time.Millisecond)
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitWork(t, []string{first, second})

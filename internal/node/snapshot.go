@@ -9,6 +9,7 @@ import (
 // The zero value means no snapshot is in progress.
 type snapshot struct {
 	id        int
+	compute   transport.Compute          // computation of the saved state
 	saved     *AppState                  // local state saved when the snapshot started
 	recording map[string]bool            // incoming channels still being recorded
 	chRec     map[string][]transport.Msg // messages recorded per incoming channel
@@ -37,6 +38,7 @@ func (n *Node) beginSnapshot(id int, from string) {
 	saved := copyState(n.app)
 	n.snap = snapshot{
 		id:        id,
+		compute:   n.compute,
 		saved:     &saved,
 		recording: make(map[string]bool),
 		chRec:     make(map[string][]transport.Msg),
@@ -182,6 +184,7 @@ func (n *Node) checkDone() {
 	// last complete snapshot survives a crash of the leader
 	msg := transport.Msg{
 		Type:       transport.TypeSnapshotResult,
+		Compute:    n.snap.compute, // of the saved state; adoptCompute moves it to a new computation
 		SnapshotID: n.snap.id,
 		Snapshot:   &result,
 		Members:    n.memberList(), // the collector waits for these nodes

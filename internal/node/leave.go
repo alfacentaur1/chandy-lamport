@@ -106,7 +106,8 @@ func (n *Node) forwardTask(m transport.Msg) {
 		n.log.Warn("TASK dropped, no heir", "lc", n.clock.Now(), "from", m.From, "boards", len(m.Boards))
 		return
 	}
-	n.send(n.heir, transport.Msg{Type: transport.TypeTask, N: m.N, Boards: m.Boards, Solutions: m.Solutions})
+	// The boards keep the computation they came with.
+	n.send(n.heir, transport.Msg{Type: transport.TypeTask, N: m.N, Boards: m.Boards, Solutions: m.Solutions, Compute: m.Compute})
 	n.log.Info("TASK_FORWARDED", "lc", n.clock.Now(), "from", m.From, "to", n.heir,
 		"boards", len(m.Boards), "solutions", m.Solutions)
 }
@@ -158,6 +159,8 @@ func (n *Node) dispatchLeaving(m transport.Msg) {
 		n.log.Info("LEAVE_ACK", "lc", n.clock.Now(), "from", m.From)
 	case transport.TypeCoordinator:
 		n.mem.leader = m.From // send the next LEAVE there
+	case transport.TypeComputeStart:
+		n.onComputeStart(m) // only passed on: the work is handed over
 	case transport.TypeRollback:
 		// A rollback planned before our LEAVE gives us a part again.
 		n.onRollback(m)

@@ -67,6 +67,8 @@ paths:
                 terminated: false
                 totalSolutions: 0
                 killed: false
+                compute: {clock: 17, node: "10.0.0.7:8081", n: 8}
+                connected: true
                 delays:
                   send: 0s
                   recv: 0s
@@ -81,12 +83,18 @@ paths:
       summary: Start the n-queens computation
       description: |
         Starts the computation of n-queens for board size n with a single
-        empty board on this node. Only the leader starts a computation:
-        another node answers 409 NOT_LEADER with the leader's ID in
-        error.leader, and during an election 409 NO_LEADER. The other
-        nodes take n from the next HEARTBEAT_ACK and get boards by work
-        requests. Refused while the leader has boards or knows of a
-        computation that has not terminated.
+        empty board on this node. Any node can start it, the leader is
+        not needed (it also works during an election). The computation is
+        identified by the Lamport timestamp of its start (compute: clock
+        and node) and spreads to the other nodes by itself: COMPUTE_START
+        is flooded along the edges, and every computation message
+        carries the computation, so a node that missed the flood learns
+        of it from the first TASK, WORK_REQUEST or heartbeat.
+
+        Refused while this node has boards or knows of a computation that
+        has not terminated. If two nodes start one at the same time, each
+        unaware of the other, every node keeps the one with the larger
+        timestamp (clock, then node ID) and drops the other.
       operationId: startCompute
       parameters:
         - name: n
@@ -104,7 +112,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [started, n]
+                required: [started, n, compute]
                 properties:
                   started:
                     type: boolean
@@ -112,9 +120,12 @@ paths:
                   n:
                     type: integer
                     description: The board size.
+                  compute:
+                    $ref: "#/components/schemas/Compute"
               example:
                 started: true
                 n: 8
+                compute: {clock: 17, node: "10.0.0.7:8081", n: 8}
         "400":
           description: n is missing or not a positive integer.
           content:
@@ -127,9 +138,9 @@ paths:
                   message: query parameter n must be a positive integer
         "409":
           description: |
-            A computation is running, this node is not the leader
-            (NOT_LEADER, error.leader names the leader), no leader is known
-            (NO_LEADER, election or join running), or the node is killed.
+            A computation is running (COMPUTE_RUNNING), the node is still
+            joining and does not know the system yet (JOINING), it is
+            leaving, or it is killed.
           content:
             application/json:
               schema:
@@ -140,17 +151,13 @@ paths:
                     error:
                       code: COMPUTE_RUNNING
                       message: computation already running
-                NOT_LEADER:
+                JOINING:
                   value:
                     error:
-                      code: NOT_LEADER
-                      message: not the leader, start the computation on the leader 10.0.0.5:8081
-                      leader: "10.0.0.5:8081"
-                NO_LEADER:
-                  value:
-                    error:
-                      code: NO_LEADER
-                      message: no leader known, election running
+                      code: JOINING
+                      message: node is joining, try again after it joined
+                LEAVING:
+                  $ref: "#/components/examples/Leaving"
                 KILLED:
                   $ref: "#/components/examples/Killed"
         "500":
@@ -350,6 +357,11 @@ paths:
         A lone node (it knows no other member) joins a running system
         through the node via. The leader chooses its neighbors. The answer
         comes after the leader's JOIN_ACK, at most 15 s.
+
+        During a running join (e.g. after POST /revive) the request waits
+        for the same JOIN_ACK. A different via replaces the old one and
+        JOIN goes to it right away (useful when the old via is dead); the
+        same via changes nothing.
       operationId: join
       parameters:
         - $ref: "#/components/parameters/ViaRequired"
@@ -454,12 +466,13 @@ paths:
     post:
       summary: Simulate a crash
       description: |
-        Cuts the node off from the other nodes without telling anyone:
-        outgoing messages are dropped, incoming ones are consumed and
-        dropped, and the node does no work, heartbeats, elections, joins
-        or leaves. The process and this API keep running; GET /status
-        shows killed true. The other nodes detect a failure. To stop the
-        process, use Ctrl+C or its PID.
+        Cuts the node off from the other nodes without telling anyone,
+        exactly like a crash or a switched-off machine: the node stops
+        consuming its queue (messages for it stay in the queue on the
+        broker), outgoing messages are dropped, and the node does no
+        work, heartbeats, elections, joins or leaves. The process and
+        this API keep running; GET /status shows killed true. The other
+        nodes detect a failure. To stop the process, use Ctrl+C or its PID.
       operationId: kill
       responses:
         "200":
@@ -493,14 +506,18 @@ paths:
     post:
       summary: Bring a killed node back
       description: |
-        Restores the communication of a killed node, clears its state like
-        a restart (computation, snapshots, termination, members) and joins
+        Restores the communication of a killed node like a restart: a new
+        incarnation, the messages that waited in its queue for the old one
+        are purged, the node consumes again, clears its state
+        (computation, snapshots, termination, members) and joins
         the system again through via, or without via through the last
         leader it knew, else its first former neighbor. The answer does not
         wait for the join; GET /status shows joining until it ends. Before
         the others detected the failure, the leader removes the node as
         failed (rollback) and adds it again; after it, this is an ordinary
-        join. A revived node is last in the succession order.
+        join. A revived node is last in the succession order. If the node
+        joined through is dead, POST /join with another via redirects the
+        join.
       operationId: revive
       parameters:
         - name: via
@@ -584,8 +601,7 @@ components:
                 - NO_SNAPSHOT      # 404
                 - NOT_KEEPER       # 404
                 - COMPUTE_RUNNING  # 409
-                - NOT_LEADER       # 409
-                - NO_LEADER        # 409
+                - JOINING          # 409
                 - SNAPSHOT_RUNNING # 409
                 - SNAPSHOT_OLD     # 409
                 - ALREADY_MEMBER   # 409
@@ -598,14 +614,29 @@ components:
             message:
               type: string
               description: Human-readable description.
-            leader:
-              type: string
-              description: Only with NOT_LEADER, the ID of the leader, where the request should go.
 
     Duration:
       type: string
       description: Non-negative Go duration (time.ParseDuration), with a unit, e.g. 200ms, 1s, 1.5s.
       pattern: "^[+]?(0|([0-9]*[.]?[0-9]*(ns|us|µs|μs|ms|s|m|h))+)$"
+
+    Compute:
+      type: object
+      description: |
+        Identifies a computation: the Lamport timestamp of its start
+        (clock on node) and its board size. Computations are ordered by
+        clock, then node ID; nodes keep the newest one. All zero = none.
+      required: [clock, node, n]
+      properties:
+        clock:
+          type: integer
+          description: Lamport time of the start on node.
+        node:
+          type: string
+          description: The node where POST /compute started it.
+        n:
+          type: integer
+          description: Board size.
 
     Delays:
       type: object
@@ -702,6 +733,8 @@ components:
         - terminated
         - totalSolutions
         - killed
+        - compute
+        - connected
         - delays
       properties:
         id:
@@ -791,6 +824,15 @@ components:
         killed:
           type: boolean
           description: POST /kill - cut off from the other nodes until POST /revive.
+        compute:
+          $ref: "#/components/schemas/Compute"
+        connected:
+          type: boolean
+          description: |
+            The transport reaches RabbitMQ. While false the node does no
+            failure detection, elections or work requests; if the others
+            declared it dead meanwhile, the leader fences it when it is
+            back (it restarts and joins again).
         delays:
           $ref: "#/components/schemas/Delays"
 

@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -28,20 +27,30 @@ type eventLog struct {
 
 // watched are the log messages eventLog keeps.
 var watched = map[string]bool{
-	"TERMINATION_DETECTED":   true,
-	"COMPUTATION_TERMINATED": true,
-	"COMPUTATION_RESUMED":    true,
-	"SNAPSHOT_START":         true,
-	"ROLLBACK_START":         true,
-	"NODE_DOWN":              true,
-	"LEADER_DOWN":            true,
-	"ELECTION_START":         true,
-	"NODE_JOINED":            true,
-	"JOIN_SENT":              true,
-	"KILLED":                 true,
-	"REVIVED":                true,
-	"KEEPER_SYNC_SENT":       true,
-	"KEEPER_SYNC_RECV":       true,
+	"TERMINATION_DETECTED":       true,
+	"COMPUTATION_TERMINATED":     true,
+	"COMPUTATION_RESUMED":        true,
+	"SNAPSHOT_START":             true,
+	"ROLLBACK_START":             true,
+	"NODE_DOWN":                  true,
+	"LEADER_DOWN":                true,
+	"ELECTION_START":             true,
+	"NODE_JOINED":                true,
+	"JOIN_SENT":                  true,
+	"KILLED":                     true,
+	"REVIVED":                    true,
+	"KEEPER_SYNC_SENT":           true,
+	"KEEPER_SYNC_RECV":           true,
+	"FENCED":                     true,
+	"FENCED_SENT":                true,
+	"COMPUTE_ADOPTED":            true,
+	"COMPUTE_START":              true,
+	"TRANSPORT_DOWN":             true,
+	"TRANSPORT_UP":               true,
+	"QUEUE_PURGED":               true,
+	"DUPLICATE, message dropped": true,
+	"LEADER_ANNOUNCED":           true,
+	"LEADER_ELECTED":             true,
 }
 
 // logger returns a logger for node id that writes into l.
@@ -143,7 +152,7 @@ func (c *cluster) checkSolutions(t *testing.T) {
 // detection. maxDelay is the longest delay of one message.
 func runTermination(t *testing.T, c *cluster, maxDelay time.Duration) {
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitTerminated(t, 1)
@@ -207,7 +216,7 @@ func TestTerminationWithDelays(t *testing.T) {
 func TestTerminationAfterRollback(t *testing.T) {
 	c := startClusterDelay(t, topology.Ring(nodeIDs(5)), 2*time.Millisecond, 2*time.Millisecond)
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitWork(t, []string{"n3"})
@@ -233,7 +242,7 @@ func TestTerminationLeaderDies(t *testing.T) {
 	}
 	c.tr.mu.Unlock()
 
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	waitForIn(t, "termination on n0", 30*time.Second, func() bool {
@@ -258,7 +267,7 @@ func TestTerminationLeaderDies(t *testing.T) {
 func TestTerminationJoin(t *testing.T) {
 	c := startCluster(t, topology.Ring(nodeIDs(5)))
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitTerminated(t, 1)
@@ -272,21 +281,24 @@ func TestTerminationJoin(t *testing.T) {
 	}
 }
 
-// A second computation after the termination terminates again with 92.
+// A second computation after the termination, started on another node
+// than the first one, terminates again with 92. Its Lamport timestamp is
+// larger: n2 has seen the end of the first one.
 func TestTerminationSecondCompute(t *testing.T) {
 	c := startCluster(t, topology.Ring(nodeIDs(5)))
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	first, err := c.nodes["n0"].StartCompute(8)
+	if err != nil {
 		t.Fatal(err)
 	}
 	c.waitTerminated(t, 1)
 
-	var notLeader *NotLeaderError
-	if err := c.nodes["n2"].StartCompute(8); !errors.As(err, &notLeader) || notLeader.Leader != "n0" {
-		t.Fatalf("StartCompute on n2: got %v, want NotLeaderError naming n0", err)
+	second, err := c.nodes["n2"].StartCompute(8)
+	if err != nil {
+		t.Fatalf("StartCompute on n2 after the termination: %v", err)
 	}
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
-		t.Fatal(err)
+	if second.Compare(first) <= 0 {
+		t.Errorf("second computation %v is not newer than the first %v", second, first)
 	}
 	c.waitTerminated(t, 2)
 	c.checkSolutions(t)
@@ -314,7 +326,7 @@ func TestTerminationBackoff(t *testing.T) {
 		}
 	}
 
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitTerminated(t, 1)
@@ -332,7 +344,7 @@ func startSecond(t *testing.T) (*cluster, int) {
 	t.Helper()
 	c := startClusterDelay(t, topology.Ring(nodeIDs(5)), 2*time.Millisecond, 2*time.Millisecond)
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitTerminated(t, 1)
@@ -348,7 +360,7 @@ func startSecond(t *testing.T) (*cluster, int) {
 		t.Fatal("no complete snapshot of the first computation")
 	}
 
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitWork(t, []string{"n3"})

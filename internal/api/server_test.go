@@ -150,10 +150,11 @@ func postErr(t *testing.T, srv *httptest.Server, path string) (int, errorDetail)
 	return resp.StatusCode, body.Error
 }
 
-// Only the leader starts a computation: POST /compute on another node
-// is refused with NOT_LEADER naming the leader, the leader refuses a
-// second one while the first runs, and the first still ends with 92.
-func TestComputeNotLeader(t *testing.T) {
+// Any node starts a computation, not only the leader: POST /compute on
+// n1, which joined n0's system, is accepted with n1's timestamp, the
+// computation spreads to n0, which then refuses a second one, and it
+// ends with 92 on both.
+func TestComputeOnAnyNode(t *testing.T) {
 	tr := transport.NewMemory(time.Millisecond)
 	defer tr.Close()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -162,10 +163,10 @@ func TestComputeNotLeader(t *testing.T) {
 		cancel()
 		wg.Wait()
 	}()
-	start := func(id string, step time.Duration) *node.Node {
+	start := func(id string) *node.Node {
 		n := node.New(id, nil, tr, slog.New(slog.DiscardHandler))
 		n.SetHeartbeat(10*time.Millisecond, 60*time.Millisecond, 40*time.Millisecond)
-		n.SetStepInterval(step)
+		n.SetStepInterval(time.Millisecond)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -173,24 +174,27 @@ func TestComputeNotLeader(t *testing.T) {
 		}()
 		return n
 	}
-	n0 := start("n0", time.Millisecond)
-	n1 := start("n1", time.Hour) // never steps: never asks for work, stays idle
+	n0 := start("n0")
+	n1 := start("n1")
 	srv := httptest.NewServer(New(n1, slog.New(slog.DiscardHandler),
 		transport.NewDelay(tr, slog.New(slog.DiscardHandler))).Handler())
 	defer srv.Close()
 
-	if err := n0.StartCompute(8); err != nil {
+	run(t, srv, []request{{"POST", "/join?via=n0", 200, ""}})
+	resp, err := srv.Client().Post(srv.URL+"/compute?n=8", "", nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	run(t, srv, []request{{"POST", "/join?via=n0", 200, ""}})
-	if status, e := postErr(t, srv, "/compute?n=8"); status != 409 || e.Code != "NOT_LEADER" || e.Leader != "n0" {
-		t.Errorf("POST /compute on n1 = %d %+v, want 409 NOT_LEADER with leader n0", status, e)
+	var body struct {
+		Started bool              `json:"started"`
+		N       int               `json:"n"`
+		Compute transport.Compute `json:"compute"`
 	}
-	if err := n0.StartCompute(8); !errors.Is(err, node.ErrComputeRunning) {
-		t.Errorf("second StartCompute on the leader: got %v, want ErrComputeRunning", err)
-	}
-	if st, err := n1.Status(); err != nil || st.Pending != 0 {
-		t.Fatalf("n1 not idle: %+v %v", st, err)
+	err = json.NewDecoder(resp.Body).Decode(&body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != 200 || !body.Started || body.N != 8 ||
+		body.Compute.Node != "n1" || body.Compute.N != 8 || body.Compute.Clock == 0 {
+		t.Fatalf("POST /compute on n1 = %d %+v %v, want 200 with compute {clock>0, n1, 8}", resp.StatusCode, body, err)
 	}
 
 	deadline := time.Now().Add(30 * time.Second)
@@ -198,11 +202,19 @@ func TestComputeNotLeader(t *testing.T) {
 		s0, err0 := n0.Status()
 		s1, err1 := n1.Status()
 		if err0 == nil && err1 == nil && s0.Terminated && s1.Terminated {
+			if s0.Compute != body.Compute || s1.Compute != body.Compute {
+				t.Errorf("computations %v, %v, want %v on both", s0.Compute, s1.Compute, body.Compute)
+			}
 			if s0.TotalSolutions != 92 || s1.TotalSolutions != 92 || s0.Solutions+s1.Solutions != 92 {
 				t.Errorf("totals %d, %d, solutions %d + %d, want 92",
 					s0.TotalSolutions, s1.TotalSolutions, s0.Solutions, s1.Solutions)
 			}
 			return
+		}
+		if err0 == nil && s0.Compute == body.Compute && !s0.Terminated {
+			if _, err := n0.StartCompute(8); err != nil && !errors.Is(err, node.ErrComputeRunning) {
+				t.Errorf("second StartCompute on n0: got %v, want ErrComputeRunning", err)
+			}
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("no termination: n0 %+v, n1 %+v", s0, s1)
@@ -211,28 +223,42 @@ func TestComputeNotLeader(t *testing.T) {
 	}
 }
 
-// During an election (no leader known) POST /compute gives NO_LEADER.
-func TestComputeNoLeader(t *testing.T) {
+// No leader is needed: during the election at start POST /compute is
+// accepted. A joining node refuses it with JOINING: it does not know the
+// system yet.
+func TestComputeWithoutLeader(t *testing.T) {
 	tr := transport.NewMemory(0)
 	defer tr.Close()
-	// n1 asks n0, which never runs, and waits the election timeout for OK.
-	n := node.New("n1", []string{"n0"}, tr, slog.New(slog.DiscardHandler))
-	n.SetGraph(map[string][]string{"n0": {"n1"}, "n1": {"n0"}})
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		n.Run(ctx)
-	}()
-	defer func() {
-		cancel()
-		<-done
-	}()
-	srv := httptest.NewServer(New(n, slog.New(slog.DiscardHandler),
-		transport.NewDelay(tr, slog.New(slog.DiscardHandler))).Handler())
-	defer srv.Close()
+	runNode := func(n *node.Node) *httptest.Server {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			n.Run(ctx)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+		srv := httptest.NewServer(New(n, slog.New(slog.DiscardHandler),
+			transport.NewDelay(tr, slog.New(slog.DiscardHandler))).Handler())
+		t.Cleanup(srv.Close)
+		return srv
+	}
 
-	run(t, srv, []request{{"POST", "/compute?n=8", 409, "NO_LEADER"}})
+	// n1 asks n0, which never runs, and waits the election timeout for OK.
+	n1 := node.New("n1", []string{"n0"}, tr, slog.New(slog.DiscardHandler))
+	n1.SetGraph(map[string][]string{"n0": {"n1"}, "n1": {"n0"}})
+	srv := runNode(n1)
+	if st, err := n1.Status(); err != nil || st.Leader != "" || !st.Electing {
+		t.Fatalf("bad test: n1 is not in an election: %+v %v", st, err)
+	}
+	run(t, srv, []request{{"POST", "/compute?n=8", 200, ""}})
+
+	// n2 joins through n3, which never runs: it keeps waiting for JOIN_ACK.
+	n2 := node.New("n2", nil, tr, slog.New(slog.DiscardHandler))
+	n2.SetJoin("n3")
+	run(t, runNode(n2), []request{{"POST", "/compute?n=8", 409, "JOINING"}})
 }
 
 func TestSnapshot(t *testing.T) {
@@ -367,7 +393,7 @@ func TestLastSnapshot(t *testing.T) {
 		t.Errorf("n2: %d %q, want 404 NOT_KEEPER naming n0", code, msg)
 	}
 
-	if err := nodes["n0"].StartCompute(8); err != nil {
+	if _, err := nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	id, err := nodes["n0"].StartNextSnapshot()
@@ -400,7 +426,7 @@ func TestLastSnapshot(t *testing.T) {
 		st, err := nodes["n0"].Status()
 		return err == nil && st.Terminated
 	})
-	if err := nodes["n0"].StartCompute(8); err != nil {
+	if _, err := nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	run(t, srvs["n0"], []request{{"GET", "/snapshot/last", 404, "NO_SNAPSHOT"}})

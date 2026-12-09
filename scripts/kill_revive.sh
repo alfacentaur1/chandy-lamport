@@ -5,8 +5,8 @@
 #
 # Usage: scripts/kill_revive.sh <node> <node> <node> [...]
 #   e.g. scripts/kill_revive.sh 127.0.0.1:8081 127.0.0.1:8082 127.0.0.1:8083
-# The computation starts on the leader the first node knows (only the
-# leader accepts POST /compute), the first node starts the snapshot, the
+# The computation starts on the first node (any node accepts POST
+# /compute), the first node starts the snapshot, the
 # third one is killed and revived. Environment: N (board size, default 8),
 # TIMEOUT (seconds per wait, default 600). Start the nodes first
 # (scripts/run.sh).
@@ -24,7 +24,7 @@ step "status before"
 status_all "${NODES[@]}"
 mark_logs
 
-step "compute N=$N on the leader (expected total $WANT)"
+step "compute N=$N on $FIRST (expected total $WANT)"
 compute "$FIRST" "$N" || die "computation not started"
 show_logs "msg=COMPUTE_START"
 

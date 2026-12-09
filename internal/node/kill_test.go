@@ -61,7 +61,7 @@ func (c *cluster) checkNeighbors(t *testing.T, id string, want int) {
 func runKillRevive(t *testing.T, victim, wantVia, newLeader string) {
 	c := startClusterDelay(t, topology.Ring(nodeIDs(5)), 2*time.Millisecond, 2*time.Millisecond)
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitWork(t, []string{victim})
@@ -104,7 +104,7 @@ func TestReviveBeforeDetection(t *testing.T) {
 	t.Parallel()
 	c := startClusterDelay(t, topology.Ring(nodeIDs(5)), 2*time.Millisecond, 2*time.Millisecond)
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	c.waitWork(t, []string{"n3"})

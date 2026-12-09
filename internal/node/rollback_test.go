@@ -86,7 +86,7 @@ func runRollback(t *testing.T, g topology.Graph, kills [][]string, snapshots boo
 	// Delayed messages, so boards are in channels at snapshots and failures.
 	c := startClusterDelay(t, g, 2*time.Millisecond, 2*time.Millisecond)
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatalf("StartCompute: %v", err)
 	}
 
@@ -181,7 +181,7 @@ func TestSnapshotCompleteAtDelayLimit(t *testing.T) {
 	}
 	c := startClusterDelay(t, topology.Tree(nodeIDs(7), 2), send, jitter)
 	c.waitRepaired(t, "start")
-	if err := c.nodes["n0"].StartCompute(8); err != nil {
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 

@@ -22,8 +22,6 @@ var errNotFound = errors.New("no such endpoint")
 // errorBody is the JSON shape of every error response:
 //
 //	{"error": {"code": "SNAPSHOT_RUNNING", "message": "..."}}
-//
-// NOT_LEADER also carries "leader", the ID of the leader.
 type errorBody struct {
 	Error errorDetail `json:"error"`
 }
@@ -31,7 +29,6 @@ type errorBody struct {
 type errorDetail struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
-	Leader  string `json:"leader,omitempty"` // NOT_LEADER: where to send the request
 }
 
 // writeErr writes err as a JSON error response. It is the only place
@@ -39,10 +36,8 @@ type errorDetail struct {
 // 500 with a generic message; the details go only to the log.
 func (s *Server) writeErr(w http.ResponseWriter, err error) {
 	status, code, msg := http.StatusInternalServerError, "INTERNAL", "internal error"
-	leader := ""
 
 	var bad errBadRequest
-	var notLeader *node.NotLeaderError
 	switch {
 	case errors.As(err, &bad):
 		status, code, msg = http.StatusBadRequest, "BAD_REQUEST", bad.msg
@@ -68,10 +63,8 @@ func (s *Server) writeErr(w http.ResponseWriter, err error) {
 		status, code, msg = http.StatusGatewayTimeout, "JOIN_TIMEOUT", err.Error()
 	case errors.Is(err, node.ErrNoSnapshot):
 		status, code, msg = http.StatusNotFound, "NO_SNAPSHOT", err.Error()
-	case errors.As(err, &notLeader):
-		status, code, msg, leader = http.StatusConflict, "NOT_LEADER", err.Error(), notLeader.Leader
-	case errors.Is(err, node.ErrNoLeader):
-		status, code, msg = http.StatusConflict, "NO_LEADER", err.Error()
+	case errors.Is(err, node.ErrJoining):
+		status, code, msg = http.StatusConflict, "JOINING", err.Error()
 	case errors.Is(err, node.ErrNotKeeper):
 		status, code, msg = http.StatusNotFound, "NOT_KEEPER", err.Error() // names the leader
 	case errors.Is(err, errNotFound):
@@ -80,7 +73,7 @@ func (s *Server) writeErr(w http.ResponseWriter, err error) {
 		s.log.Error("API internal error", "lc", s.node.Clock(), "err", err)
 	}
 
-	writeJSON(w, status, errorBody{Error: errorDetail{Code: code, Message: msg, Leader: leader}})
+	writeJSON(w, status, errorBody{Error: errorDetail{Code: code, Message: msg}})
 }
 
 // intParam returns the query parameter name as a positive integer.

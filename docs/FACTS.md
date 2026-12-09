@@ -9,29 +9,36 @@ Everything here is taken from the code and scripts on branch `feature/rollback`.
 - The only dependency is `github.com/rabbitmq/amqp091-go v1.17.0` (`go.mod:5`).
 - CI image: `golang:1.27` (`.gitlab-ci.yml`).
 
-**RabbitMQ (`docker-compose.yml`)**
-- One service, `rabbitmq`, image `rabbitmq:3-management` (`docker-compose.yml`).
-- Ports: `5672:5672` for AMQP and `15672:15672` for the management UI (`docker-compose.yml`).
-- User setup: `env_file: .env` (`docker-compose.yml`). The image takes the user from `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS` in `.env`.
-- Not found: volumes, a definitions file, vhost settings, a healthcheck.
-- Start it with `docker compose up -d`. This is only mentioned in a comment (`scripts/run.sh`).
+**RabbitMQ cluster (`docker-compose.yml`, `deploy/rabbitmq/`)**
+- Three brokers `rabbit1`, `rabbit2`, `rabbit3`, image `rabbitmq:4.1-management`, one cluster (`docker-compose.yml`).
+- Ports on the host: AMQP `5672`, `5673`, `5674`; management UI `15672`, `15673`, `15674`.
+- Cluster formation: `classic_config` with the three node names, `cluster_partition_handling = pause_minority` (the minority side of a network partition stops) (`deploy/rabbitmq/rabbitmq.conf`, mounted as `conf.d/20-cluster.conf`).
+- The shared Erlang cookie is written by `deploy/rabbitmq/entrypoint.sh` from `RABBITMQ_CLUSTER_COOKIE` (default `chandy-lamport-cluster-cookie`; set your own in `.env`), then the image's entrypoint runs.
+- User setup: `env_file: .env` (optional) with `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`.
+- A named volume per broker (`rabbit1-data` …), a healthcheck (`rabbitmq-diagnostics check_port_connectivity`), `restart: unless-stopped`.
+- Start: `docker compose up -d --remove-orphans` (removes the old single `rabbitmq` service). Fail one broker: `docker compose stop rabbit1`; back: `docker compose start rabbit1`. Delete the queues: `docker compose down -v`.
+- Queues declared by an older version (classic, not durable) have other arguments; declaring them again fails with `PRECONDITION_FAILED`. Delete them first (`docker compose down -v`, or in the management UI).
+- The cluster was written for this branch but not run in this environment (no Docker daemon); `docker compose config` validates it.
 
 **`.env` variable names** (values are not copied here)
-- `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS`, `AMQP_URL`.
+- `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS`, `AMQP_URL`; optional `RABBITMQ_CLUSTER_COOKIE`, `AMQP_QUEUE_TYPE`.
 - `.env` is git-ignored (`.gitignore:1`). Not found: `.env.example`.
 
-**How the AMQP URL is built**
-- It is not built. Node and collector read the whole URL from the environment variable `AMQP_URL` (`cmd/node/main.go`, `cmd/collector/main.go`).
-- If it is missing, the program exits with "AMQP_URL is not set" (`cmd/node/main.go`).
-- Expected form, from the usage comment: `amqp://user:pass@localhost:5672/` (`cmd/node/main.go`).
-- The URL is logged with the password redacted, `u.Redacted()` (`cmd/node/main.go`).
-- `scripts/run.sh` loads `.env` only when `AMQP_URL` is not exported (`scripts/run.sh`). The URL inside `.env` must already be complete.
+**How the AMQP URL is given** (`transport.RabbitConfigFromEnv`, `internal/transport/rabbitenv.go`)
+- Node and collector read `AMQP_URL`. It is one URL or the brokers of the cluster separated by commas: `amqp://u:p@localhost:5672/,amqp://u:p@localhost:5673/,amqp://u:p@localhost:5674/`.
+- If it is missing, the program exits with "AMQP_URL is not set". An invalid URL gives "AMQP_URL: URL <i> is not valid" without the URL (it contains the password).
+- `AMQP_QUEUE_TYPE`: `quorum` (default) or `classic`.
+- The URLs are logged with the password redacted (`connecting to RabbitMQ`, `urls`).
+- `scripts/run.sh` loads `.env` only when `AMQP_URL` is not exported (`scripts/run.sh`).
 
-**How the RabbitMQ transport is used**
-- Every node has a queue named `node.<id>` (`internal/transport/rabbit.go`). The collector's queue is `node.collector` (`internal/transport/msg.go`).
-- Messages are published to the default exchange, with the queue name as the routing key (`rabbit.go`).
-- Queues: not durable, not auto-delete, not exclusive (`rabbit.go`).
-- Messages are auto-acked and never requeued (`rabbit.go`). Publishing times out after 5 s (`rabbit.go`).
+**How the RabbitMQ transport is used** (`internal/transport/rabbit.go`)
+- Every node has a queue named `node.<id>`. The collector's queue is `node.collector` (`internal/transport/msg.go`).
+- Queues: durable, not auto-delete, not exclusive, `x-queue-type` = `quorum` (replicated on the brokers with Raft; it works while a majority runs), `x-message-ttl` = 10 min (messages for a node that never comes back), `x-max-length` = 100 000 with `x-overflow = drop-head` (`DefaultRabbitConfig`).
+- Messages are published to the default exchange, with the queue name as the routing key, persistent, and the broker confirms each one (publisher confirms); `Send` waits for the confirm up to 5 s. A confirmed message is stored in the quorum queue.
+- Consuming: manual acknowledgement after the message is handed to the node, prefetch 16. A message that was not handed over goes back to the queue when the consumer stops or the connection breaks.
+- Connection: AMQP heartbeat 1 s, dial timeout 2 s per broker. When the connection is lost (`RABBITMQ_DISCONNECTED`), a background goroutine connects to the next broker in turn, pausing 250 ms doubling to 5 s, declares the queues again and resumes consuming (`RABBITMQ_CONNECTED broker=<i>`). Meanwhile `Send` keeps the messages in an outgoing buffer (at most 10 000, the oldest dropped first) and publishes them in order after the reconnect (`RABBITMQ_BUFFER_FLUSHED`); a publish that fails because the connection broke goes to the buffer too. `Purge` fails with `ErrDisconnected`, `Connected` is false, and the channel from `Consume` stays open.
+- A message handed to the node just before a connection break may come again (its ack was lost), and a buffered message whose confirm was lost may be published twice. The node drops such duplicates (section 5, "Incarnations and duplicates").
+- `StopConsuming` (POST /kill) cancels the consumer: messages stay in the queue. `Purge` (revive, fencing, start with `-join`) empties the queue.
 
 ## 2. Running
 
@@ -48,7 +55,7 @@ Everything here is taken from the code and scripts on branch `feature/rollback`.
 | `-send-delay` | `0` | Delay before each message is sent. |
 | `-recv-delay` | `0` | Delay before each received message is handled. |
 | `-jitter` | `0` | Random extra delay up to this value, added to both. |
-| `-compute` | `0` | Start n-queens with this board size at startup, only on the leader. While no leader is known it tries again every 500 ms for up to 15 s (`computeWait`); on another node it logs `compute not started` with the leader's ID (`main.go`). |
+| `-compute` | `0` | Start n-queens with this board size at startup on this node (any node can). A joining node (`-join`) tries again every 500 ms for up to 15 s (`computeWait`) until it has joined; otherwise it logs `compute not started` (`main.go`). |
 
 - `-neighbors` and `-topology` together are an error (`main.go`). So are negative delays, or delays over the CheckDelays limit (`main.go`).
 - With neither `-topology` nor `-join`, the node knows only itself and its neighbors (`internal/node/node.go`).
@@ -95,12 +102,14 @@ Everything here is taken from the code and scripts on branch `feature/rollback`.
 - `-v` sets the level to Debug (`internal/logging/logger.go`), which adds the Debug events from section 7 (SEND, RECV, RECORDED, …).
 
 ### Batch scripts
-All of them take the node IDs as arguments (no hard-coded ports), start the computation on the leader the first node names in `/status` (`compute` in `lib.sh`; other nodes answer 409 `NOT_LEADER`), call the REST APIs of nodes that are already running (start them with `run.sh`), print every step and then the matching log lines from `logs/*.log` (only lines written since the step started). Shared helpers are in `scripts/lib.sh` (curl, JSON fields with grep/sed, no jq). `TIMEOUT` (default 600 s) limits every wait. The log checks work for nodes running on the same machine.
+All of them take the node IDs as arguments (no hard-coded ports), start the computation on the first node (`compute` in `lib.sh`; any node accepts it), call the REST APIs of nodes that are already running (start them with `run.sh`), print every step and then the matching log lines from `logs/*.log` (only lines written since the step started). Shared helpers are in `scripts/lib.sh` (curl, JSON fields with grep/sed, no jq). `TIMEOUT` (default 600 s) limits every wait. The log checks work for nodes running on the same machine.
 
-- `scripts/scenario.sh <node>...`: status, `POST /compute` on the leader, `SNAPSHOTS` (default 3) snapshots `PAUSE` (default 2) seconds apart with the next free ID, status again. `N` default 8.
-- `scripts/kill_revive.sh <node> <node> <node>...`: computes `N` (default 8) on the leader, takes a snapshot from the first node, kills the third node, waits for `NODE_DOWN` and `ROLLBACK_APPLIED`, revives it, waits for its `JOINED` and for `TERMINATION_DETECTED`, compares the total with the expected one and prints the status of all nodes.
-- `scripts/delay_demo.sh <node> <node>...`: sets `send=1000ms` (`DELAY`) on the second node, computes `N` (default 6) on the leader, takes snapshots from the first node until one reports `inChannels > 0` (reads `GET /snapshot/last` from the leader), sets the delay back to 0, waits for termination, checks that no `NODE_DOWN`/`LEADER_DOWN` was logged and prints the reports.
-- `scripts/topology_demo.sh <node>...` (e.g. 5 nodes): removes the nodes from the last one to the second, alternating `/leave` and `/kill`, then adds them back in reverse order (`/revive?via=<first>` for a killed node; a node that left is started again alone with `bin/node -id <id>` and joins with `/join?via=<first>`). After every step it waits for the expected member count and runs a computation on the leader (`N` default 6; retried until the leader accepts it) that must end with the expected total on every live node.
+- `scripts/scenario.sh <node>...`: status, `POST /compute` on the first node, `SNAPSHOTS` (default 3) snapshots `PAUSE` (default 2) seconds apart with the next free ID, status again. `N` default 8.
+- `scripts/kill_revive.sh <node> <node> <node>...`: computes `N` (default 8) from the first node, takes a snapshot from the first node, kills the third node, waits for `NODE_DOWN` and `ROLLBACK_APPLIED`, revives it, waits for its `JOINED` and for `TERMINATION_DETECTED`, compares the total with the expected one and prints the status of all nodes.
+- `scripts/delay_demo.sh <node> <node>...`: sets `send=1000ms` (`DELAY`) on the second node, computes `N` (default 6) from the first node, takes snapshots from the first node until one reports `inChannels > 0` (reads `GET /snapshot/last` from the leader), sets the delay back to 0, waits for termination, checks that no `NODE_DOWN`/`LEADER_DOWN` was logged and prints the reports.
+- `scripts/topology_demo.sh <node>...` (e.g. 5 nodes): removes the nodes from the last one to the second, alternating `/leave` and `/kill`, then adds them back in reverse order (`/revive?via=<first>` for a killed node; a node that left is started again alone with `bin/node -id <id>` and joins with `/join?via=<first>`). After every step it waits for the expected member count and runs a computation from the first node (`N` default 6; retried until it is accepted) that must end with the expected total on every live node.
+- `scripts/freeze_demo.sh <node> <node>...`: computes `N` (default 8) from the first node, takes a snapshot, freezes the last node's process with `SIGSTOP` for `FREEZE` (default 10) seconds (like a hung machine or a cut network), waits for its `NODE_DOWN` and `ROLLBACK_START`, lets it go on (`SIGCONT`) with its old state, waits for `FENCED` and its `NODE_JOINED`, and checks the total on every node (nothing counted twice). The frozen node must run on this machine.
+- `go run ./cmd/lclog logs/*.log` merges the logs in Lamport order; `-check` checks the clock condition (section 7).
 - Expected totals for N = 1..10: 1, 0, 0, 2, 10, 4, 40, 92, 352, 724.
 - A script that stops nodes: not found (only the printed `kill $(cat logs/pids) && rm logs/pids`).
 
@@ -120,7 +129,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 ## 3. REST API (`internal/api`)
 
 **General**
-- Routes are listed in one table, `routes()` in `internal/api/server.go`. `docs/openapi.yaml` describes the same routes; `TestOpenAPIRoutes` fails when they differ, and `TestOpenAPIStatusFields` checks the `/status` fields against the spec.
+- Routes are listed in one table, `routes()` in `internal/api/server.go`. `docs/openapi.yaml` describes the same routes; `TestOpenAPIRoutes` fails when they differ, `TestOpenAPIStatusFields` checks the `/status` fields and `TestOpenAPIErrorCodes` the error codes of `writeErr` against the spec.
 - Every response is JSON (`server.go`).
 - Error format, for every error (`internal/api/errors.go`):
   ```json
@@ -133,6 +142,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
   | `BAD_REQUEST` | 400 |
   | `NODE_STOPPED` | 503 |
   | `COMPUTE_RUNNING` | 409 |
+  | `JOINING` | 409 |
   | `SNAPSHOT_RUNNING` | 409 |
   | `SNAPSHOT_OLD` | 409 |
   | `ALREADY_MEMBER` | 409 |
@@ -183,15 +193,18 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
   | `terminated` | The computation has ended (detected by the leader). |
   | `totalSolutions` | All solutions of the ended computation, 0 before. |
   | `killed` | `POST /kill`: cut off from the other nodes until `/revive`. |
+  | `compute` | The newest computation the node knows: `{"clock":17,"node":"<id>","n":8}`, all zero if none (section 6). |
+  | `connected` | The transport reaches RabbitMQ (section 5, "Losing the connection"). |
   | `delays` | `{"send":"0s","recv":"0s","jitter":"0s"}` |
 
 **`POST /compute?n=<int>`** (`server.go`)
-- Success: 200 `{"n":8,"started":true}`.
+- Works on any node, also during an election.
+- Success: 200 `{"started":true,"n":8,"compute":{"clock":17,"node":"<this id>","n":8}}`; `compute` is the ID of the new computation (section 6).
 - Errors:
   - 400 if `n` is missing or not a positive integer (`errors.go`);
-  - 409 `NOT_LEADER` on a node that is not the leader; the body names the leader: `{"error":{"code":"NOT_LEADER","message":"…","leader":"<id>"}}` (`errors.go`);
-  - 409 `NO_LEADER` while no leader is known (election, or a join without JOIN_ACK);
-  - 409 `COMPUTE_RUNNING` if the leader still has boards, or knows of a computation that has not terminated (`computeN > 0` and not terminated; `internal/node/app.go`);
+  - 409 `COMPUTE_RUNNING` if this node still has boards, or knows of a computation that has not terminated (`computeRunning`, `internal/node/compute.go`);
+  - 409 `JOINING` while the node waits for its JOIN_ACK;
+  - 409 `LEAVING`;
   - 409 `KILLED`;
   - 503.
 - On the node: see section 6.
@@ -240,14 +253,14 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 
 **`POST /kill`** (`server.go`, `internal/node/kill.go`)
 - 200 `{"killed":true}`; a second `/kill` gives 409 `KILLED`.
-- The process and the REST API keep running. The node drops every outgoing message (`send`) and consumes and drops every incoming one (`handle`). `step` and `heartbeatTick` (join, election, leave, termination) do nothing. It logs `KILLED`, and `/status` shows `"killed": true`.
+- The process and the REST API keep running. The node stops consuming its queue (`StopConsuming`; the event loop no longer reads the transport), so messages for it stay in the queue on the broker, as for a crashed process or a switched-off machine. It drops every outgoing message (`send`). `step` and `heartbeatTick` (join, election, leave, termination) do nothing. It logs `KILLED`, and `/status` shows `"killed": true`.
 - No message is sent to anyone: to the others this is a crash.
 - While killed: `/compute`, `/snapshot`, `/join` and `/leave` give 409 `KILLED`.
 - The process is stopped with Ctrl+C or its PID.
 
 **`POST /revive?via=<ID>`** (`via` optional)
 - 202 `{"revived":true,"via":"..."}`. It does not wait for the JOIN_ACK.
-- It clears the computation, the snapshots, partials, `lastComplete`, the deferred messages, termination, backoff and membership, logs `REVIVED` and joins through `via`. Without `via` it goes through the last leader it knew, else its first former neighbor.
+- Like a restarted process: it purges its queue (the waiting messages were for the old incarnation; `QUEUE_PURGED`), consumes again, starts a new incarnation (`inc`), clears the computation, the snapshots, partials, `lastComplete`, the deferred messages, termination, backoff and membership, logs `REVIVED` and joins through `via`. Without `via` it goes through the last leader it knew, else its first former neighbor.
 - If that node is dead, JOIN keeps being resent to it. `POST /join?via=<live node>` switches the join to the live node (section 4).
 - Errors:
   - 409 `NOT_KILLED`;
@@ -273,12 +286,12 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
    - Aborts a running snapshot (`join.go`).
    - Adds X to the members and puts it at the end of the succession order (`join.go`).
    - Picks X's neighbors (see below) and adds the edges. It connects itself directly if it is one of them; otherwise it sends `CONNECT{Node: X}` (`join.go`).
-   - Sends `JOIN_ACK` with epoch, members, order, graph, X's neighbors and N (`join.go`).
+   - Sends `JOIN_ACK` with epoch, members, order, graph, X's neighbors and the computation (`compute`) (`join.go`).
    - Logs `NODE_JOINED`.
 4. A node that gets CONNECT adds X as a neighbor, aborts its running snapshot and logs `EDGE_ADDED reason=join` (`join.go`).
 5. X handles JOIN_ACK (`join.go`):
    - takes over leader, members, order, graph and neighbors;
-   - takes the epoch and N;
+   - takes the epoch and the computation (`compute`, so also N);
    - does not run an election;
    - logs `JOINED`;
    - then handles the messages it held back.
@@ -362,7 +375,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 
 **Who calls it with `failed = true`**
 - The leader, when `failureTimeout` passes without a heartbeat. It then broadcasts NODE_DOWN (`membership.go`).
-- A node getting HEARTBEAT_ACK whose `Down` list contains the node (`membership.go`).
+- A node getting HEARTBEAT_ACK whose `Down` list contains another member (`membership.go`). If the list contains the node itself and `Members` does not, the node was declared dead: it is fenced (see below).
 - A node getting NODE_DOWN (`membership.go`). NODE_DOWN about the node itself is ignored with a Warn.
 - An election winner, for each smaller member that did not answer (`internal/node/election.go`).
 - A node that saw no HEARTBEAT_ACK for `failureTimeout`, for the old leader (`election.go`).
@@ -400,25 +413,44 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
   - Logs `ROLLBACK_APPLIED`.
   - Handles the messages it deferred.
 - Epoch filter (`rollback.go`): TASK, WORK_REQUEST, MARK and SNAPSHOT_RESULT from an older epoch are dropped (Debug `STALE_EPOCH`). From a newer epoch they wait for the ROLLBACK (Debug `EPOCH_DEFERRED`).
-- `mem.down` also means that a WORK_REQUEST from a down node is ignored (`app.go`). A node is taken off the down list when it talks again (`membership.go`).
+- `mem.down`: every message from a node this node declared dead is dropped (`DEAD_NODE_MESSAGE dropped`), except JOIN; the leader answers it with FENCED (below). A node is taken off the down list when it joins again (`addMember`).
+
+**Fencing a node that was declared dead** (`internal/node/fence.go`)
+- A node cut off for longer than the failure timeout (network, broker, frozen process) is declared dead and its work goes to the others (rollback), but it still has its old state. Going on with it would count work twice and could make two leaders.
+- The first node that knows it is dead and hears from it fences it: the leader answers its HEARTBEAT, ELECTION, COORDINATOR or any other message with `FENCED` (at most once per heartbeat interval per node; logs `FENCED_SENT`). A HEARTBEAT_ACK that lists the node in `Down` but not in `Members`, and a ROLLBACK whose `Members` lack it, prove the same.
+- The fenced node restarts like a revived one: new incarnation, `QUEUE_PURGED`, clears its state, joins through the node that fenced it (else the last leader or a former neighbor); logs `FENCED` (reason, via, inc). A joining or killed node ignores FENCED.
+- A node that was cut off only briefly (no NODE_DOWN) goes on: the messages waited in its queue.
+- A restarted process with `-topology` (instead of `-join`) is fenced the same way when the others know it is dead; it joins at the end of the succession order, so an old leader that comes back does not take the leadership back (`TestOldLeaderRestarts`).
+
+**Losing the connection** (`checkTransport`, `fence.go`)
+- On every heartbeat tick the node asks the transport whether it is connected. When not: `TRANSPORT_DOWN`, and until it is back the node does no failure detection, elections, joins, termination work or work requests (it still processes its own boards): silence then says nothing about the others. What it sends meanwhile (e.g. a TASK answering an earlier WORK_REQUEST) waits in the transport's outgoing buffer, so no boards are lost in a short cut (`TestShortCutOff`).
+- Back: `TRANSPORT_UP outage=…`; every timeout starts again (`lastAck`, `lastSeen`, election and join deadlines), and a leader sends COORDINATOR to all members again (`LEADER_ANNOUNCED`). If a new leader was elected meanwhile, it fences the old one.
+
+**Incarnations and duplicates** (`fence.go`, `node.go`)
+- Every message carries `inc` (the sender's incarnation: its creation time in ns, new after revive or fencing) and `seq` (1, 2, … per incarnation).
+- Messages of one sender arrive in order, so a message not newer than the last one from its sender is dropped: same `inc` and `seq` ≤ last → `DUPLICATE, message dropped` (Warn; RabbitMQ delivered it again after a lost ack); smaller `inc` → `OLD_INCARNATION, message dropped` (Debug). Messages without `inc` (collector, tests) are not checked.
+- Dead incarnations: when a node is declared dead, every node remembers the incarnation it last heard from it (`deadInc`), and NODE_DOWN carries the leader's (`DeadInc`). Messages of that incarnation or an older one are dropped for good (`DEAD_INCARNATION, message dropped`), also after the node joined again in a new incarnation: e.g. a COORDINATOR it sent just before it was fenced must not make it the leader again. While the node is still dead, such a message goes to the leader's fencing (above) instead. On a JOIN from a member (restarted before its failure was detected), the dead incarnation is the one before the JOIN's.
+- A process started with `-join` purges its queue before it consumes (it may be the restart of a crashed node).
 
 ## 6. Computation
 
-**Starting it**
-- `POST /compute?n=N` → `startCompute` (`app.go`). Only the leader starts a computation:
-  - A killed node refuses with `ErrKilled`. During an election or a join (leader `""`) → `ErrNoLeader`. Another node → `*NotLeaderError{Leader}` (`errors.Is(err, ErrNotLeader)`), so the client can repeat the request on the leader.
-  - The leader refuses with `ErrComputeRunning` if it has pending boards or knows of a running computation (`computeN > 0` and not terminated). Since only the leader starts computations, this check covers the whole system.
-  - `beginCompute`: sets the state to `{N, Pending: [[]]}` (one empty board), remembers `computeN = N`, logs `COMPUTE_START`, forgets the kept snapshots (`forgetSnapshots`) and, after a termination, resumes (`COMPUTATION_RESUMED`). The rollback restart calls `beginCompute` directly, without the checks.
-  - No message is sent at the start.
-- `cmd/node -compute N` does the same at startup, waiting for the election (`cmd/node/main.go`).
+**Starting it** (`internal/node/compute.go`)
+- `POST /compute?n=N` → `startCompute` on any node. No leader is involved:
+  - `ErrKilled`, `ErrJoining` (waiting for JOIN_ACK), `ErrLeaving`, or `ErrComputeRunning` if this node has boards or knows of a computation that has not terminated (`computeRunning`).
+  - The computation gets an ID, the Lamport timestamp of its start: `Compute{Clock: lc of the start, Node: this node, N}` (`transport.Compute`). IDs are ordered by `Clock`, then `Node` (`Compare`); the zero value means none.
+  - `adoptCompute` makes it the node's computation and sends `COMPUTE_START` to every neighbor (`COMPUTE_ADOPTED`); `beginCompute` puts the empty board into `Pending` and logs `COMPUTE_START` (lc, n, compute). `beginCompute` also forgets the kept snapshots and, after a termination, resumes. The rollback restart calls `beginCompute` on the leader, with the same ID.
+- `cmd/node -compute N` does the same at startup (`cmd/node/main.go`).
 
 **How the other nodes learn of it**
-- Work: every idle node that is not terminated asks a random neighbor for work (WORK_REQUEST) whether it knows of a computation or not, so the boards spread from the leader by work stealing, one hop per answered request (backoff up to 4 s on idle nodes, see Steps).
-- N (`computeN`), needed for a rollback and for the termination check:
-  - HEARTBEAT_ACK carries the leader's `computeN` in `N`. A node takes it whenever `N > 0`, not `Terminated` and it differs from its own (`onTerminationAck`, `termination.go`). So every member, above all the successor, knows N at most one heartbeat (1 s) plus one round trip after the start, and a new leader can roll back or restart the computation.
-  - A terminated node that gets an ACK without `Terminated` resumes (`COMPUTATION_RESUMED`) and starts asking for work.
-  - TASK carries `N` too (`onTask`), JOIN_ACK carries the leader's `computeN` (`onJoinAck`), ROLLBACK carries N (`onRollback`).
-  - HEARTBEAT carries the sender's `app.N` whenever it is > 0. A leader that knows of no computation (`computeN == 0`, e.g. a new leader) takes it (`noteReport`).
+- COMPUTE_START is flooded along the edges: a node that gets a newer computation than its own takes it over (`adoptCompute`) and passes COMPUTE_START on to its other neighbors; the same or an older one is ignored. So it reaches every node within the graph's diameter of hops, without the leader.
+- Every TASK, WORK_REQUEST, SNAPSHOT_RESULT and KEEPER_SYNC carries the sender's computation (`computeCurrent`): a newer one is taken over at once, an older one is dropped (Debug `STALE_COMPUTE`). An old WORK_REQUEST gets an empty TASK with the newer computation, so its sender learns of it; an old TASK still ends the wait for work. MARK carries it too but is not filtered (below).
+- HEARTBEAT, HEARTBEAT_ACK, JOIN_ACK and ROLLBACK carry it too (`noteCompute`, `onJoinAck`, `onRollback`): a node that missed the flood (e.g. joined meanwhile) learns of it within a heartbeat. The leader stores only HEARTBEAT reports of its own computation (`noteReport`), and a HEARTBEAT_ACK's `Terminated` counts only for the same computation (`onTerminationAck`).
+- Taking over a newer computation (`adoptCompute`): the node drops the state of the older one (boards, solutions, snapshots, reports), stops waiting for work and, if terminated, resumes (`COMPUTATION_RESUMED`). A leaving node only passes COMPUTE_START on. A running snapshot is not aborted but moved to the new computation (`snapshotForNewCompute`, `SNAPSHOT_MOVED to the new computation`): the node saved its state before it knew of the new computation, so it held none of its boards then; its saved state becomes empty and only messages of the new computation stay in its recorded channels. The snapshot stays a consistent cut and can complete. A SNAPSHOT_RESULT carries the computation of the saved state.
+- Work: every idle node that is not terminated asks a random neighbor for work (WORK_REQUEST), so the boards spread from the origin by work stealing, one hop per answered request (backoff up to 4 s on idle nodes, see Steps).
+
+**Why the Lamport clock** (section 7 has the log side)
+- A node starts a computation only when it knows of none running, so after it has seen the end of the previous one. The new start happened after that end, so its timestamp is larger (clock condition). "Keep the newest" therefore never goes back to an ended computation, e.g. when a late COMPUTE_START arrives.
+- Two nodes may start at the same time, each unaware of the other. Their timestamps are then unrelated, but `(Clock, Node)` is a total order that every node computes the same way: all nodes keep the one with the larger timestamp and drop the other, without asking anyone (`TestConcurrentCompute`). The origin of the older one logs `COMPUTE_ADOPTED` with `old=` its own.
 
 **Steps** (`app.go`): every `defaultStepInterval` = 500 ms (`node.go`):
 - If the node has boards, it processes one: it takes the last board (the stack top). A full board counts as a solution (`SOLUTION`). Otherwise its valid children are pushed back (`app.go`).
@@ -436,15 +468,15 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 - A WORK_REQUEST has no timeout. Only the removal of the asked node ends the wait (section 5).
 
 **Termination detection** (`internal/node/termination.go`)
-- Every HEARTBEAT carries the sender's `Pending` and `Processed` counters, and `N` once it knows one (`app.N > 0`).
+- Every HEARTBEAT carries the sender's `Pending` and `Processed` counters and its computation.
 - The leader keeps the last two reports per member. When every member reported Pending 0 with unchanged Processed twice in a row, the leader is idle itself, no snapshot is running and at least `terminationCheckBeats (2) × heartbeat` = 2 s passed since the last one, it starts a snapshot (`SNAPSHOT_START … auto=true`).
 - When that snapshot becomes the last complete one and has no boards at the nodes or in the channels, the leader logs `TERMINATION_DETECTED` (lc, snapshot, epoch, solutions). A new leader checks its last complete snapshot right after the election.
-- From then on every HEARTBEAT_ACK carries `Terminated` and the total; the other nodes log `COMPUTATION_TERMINATED`. A terminated node sends no WORK_REQUEST. `/status` shows `terminated` and `totalSolutions`.
-- A new computation (boards in a TASK, a heartbeat with Pending > 0, `/compute`, or an ACK without Terminated) logs `COMPUTATION_RESUMED`: an idle node resets its counters and forgets the snapshots of the ended computation, so a failure never rolls back into it.
+- From then on every HEARTBEAT_ACK carries `Terminated`, the total and the computation; the other nodes log `COMPUTATION_TERMINATED`. A terminated node sends no WORK_REQUEST. `/status` shows `terminated` and `totalSolutions`.
+- A new computation (a newer `compute` in any message, `/compute` on this node) logs `COMPUTATION_RESUMED`: the node resets its counters and forgets the snapshots of the ended computation, so a failure never rolls back into it.
 
 **Limitations**
-- The leader dies before it sent the first HEARTBEAT_ACK with `N` (at most about one heartbeat after `/compute`): no other node knows `computeN` from the leader, and no snapshot exists yet. If the new leader itself got boards, it knows N from its TASK and restarts the computation. Otherwise its rollback is skipped (`ROLLBACK skipped, no computation`): if no node got boards the computation is simply lost although `/compute` answered 200; if some did, they go on, the boards that were only at the dead leader are lost, and the computation ends with too few solutions. Repeat `/compute` on the new leader.
-- `/compute` and a change of leader at the same moment: the old leader may accept it just before it is removed; the case above applies.
+- The origin dies before its COMPUTE_START left (a few ms after `/compute`): nobody knows of the computation, it is lost although `/compute` answered 200. Repeat `/compute`. Once one neighbor has it, the flood and the heartbeats spread it, and a rollback can restart it.
+- Lamport timestamps order computations but cannot tell whether two of them were concurrent (that would need vector clocks). The system does not need to: it only needs every node to pick the same one.
 
 **Collector process** (`cmd/collector/main.go`)
 - Groups `SNAPSHOT_RESULT`s by snapshot ID.
@@ -501,6 +533,12 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
   ```
 - `lc` is the Lamport clock (`internal/logging/clock.go`). Lines marked "no lc" in the tables do not have it.
 
+**The Lamport clock in the logs** (`internal/logging/clock.go`, `cmd/lclog`)
+- Every node ticks its clock for each local event it logs and for each message it sends (the message carries the time in `clock`); on receipt the clock becomes `max(own, received) + 1` (`Update`, in `handle`, before the message is handled). Duplicates and messages of an old incarnation are dropped before that.
+- So lc(RECV) > lc(SEND) for every message (Lamport's clock condition), and sorting the lines of all nodes by `(lc, node)` gives one order of the whole run that is consistent with causality: an event that happened before another (earlier on the same node, or the sending of a message before its receipt, or a chain of these) comes first. Lines whose order has no such chain were concurrent; their order means nothing. The wall-clock `time` of different machines cannot be compared this way.
+- `go run ./cmd/lclog [-match REGEX] logs/*.log` prints that merged order (lc, node, line without the time). `-check` pairs every RECV with its SEND by `(from, inc, seq)` and reports every message with lc(RECV) ≤ lc(SEND) (exit 1); it needs the logs of nodes run with `-v`. `TestLamportClockCondition` checks the same on a run with a computation, snapshots and a failure.
+- The clock also orders the computations (section 6).
+
 **Exceptions**
 - `dropping malformed message` uses the default slog logger, so it goes to stderr, not to the file (`internal/transport/rabbit.go`).
 - Under `run.sh`, stderr goes to `logs/<id>.err`.
@@ -509,7 +547,14 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 
 | msg | Level | Fields | Where |
 |---|---|---|---|
-| connecting to RabbitMQ | Info | lc=0, url (redacted) | cmd/node/main.go |
+| connecting to RabbitMQ | Info | lc=0, urls (redacted), queueType | cmd/node/main.go |
+| RABBITMQ_CONNECTED | Info | lc, broker (1-based), of | transport/rabbit.go |
+| RABBITMQ_DISCONNECTED | Warn | lc, err | transport/rabbit.go |
+| RabbitMQ reconnect failed | Warn | lc, err, retryIn | transport/rabbit.go |
+| RabbitMQ consume failed | Error | lc, err | transport/rabbit.go |
+| RABBITMQ_BUFFER_FLUSHED | Info | lc, messages | transport/rabbit.go |
+| RabbitMQ outgoing buffer full, oldest message dropped | Warn | lc | transport/rabbit.go |
+| RabbitMQ outgoing buffer not flushed | Warn | lc, err, left | transport/rabbit.go |
 | API listening | Info | lc, addr | cmd/node/main.go |
 | API failed | Error | lc, err | cmd/node/main.go |
 | API shutdown | Warn | lc, err | cmd/node/main.go |
@@ -522,12 +567,27 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 | STOP | Info | lc | node.go |
 | STOP transport closed | Error | lc | node.go |
 | LEFT | Info | lc | node.go |
-| SEND | Debug | lc, to, type | node.go |
-| SEND failed | Error | lc, to, type, err | node.go |
-| RECV | Debug | lc, from, type | node.go |
+| SEND | Debug | lc, to, type, inc, seq | node.go |
+| SEND failed | Error (Debug while disconnected) | lc, to, type, seq, err | node.go |
+| RECV | Debug | lc, from, type, inc, seq | node.go |
+| DUPLICATE, message dropped | Warn | lc, from, type, seq, last | fence.go |
+| OLD_INCARNATION, message dropped | Debug | lc, from, type, inc, current | fence.go |
+| DEAD_INCARNATION, message dropped | Debug | lc, from, type, inc | fence.go |
+| QUEUE_PURGED | Info | lc | fence.go |
+| PURGE failed | Warn | lc, err | fence.go |
+| TRANSPORT_DOWN | Warn | lc, leader | fence.go |
+| TRANSPORT_UP | Warn | lc, outage | fence.go |
+| LEADER_ANNOUNCED | Info | lc, members | fence.go |
+| DEAD_NODE_MESSAGE dropped | Info | lc, from, type | fence.go |
+| FENCED_SENT | Warn | lc, to | fence.go |
+| FENCED | Warn | lc, reason, via, inc | fence.go |
 | unknown message type | Warn | lc, from, type | node.go |
-| COMPUTE_START | Info | lc, n | app.go |
-| COMPUTE_START refused, computation in progress | Warn | lc, pending, computeN | app.go |
+| COMPUTE_START | Info | lc, n, compute | compute.go |
+| COMPUTE_START refused, computation in progress | Warn | lc, pending, compute | compute.go |
+| COMPUTE_ADOPTED | Info | lc, compute, old, from ("" on the origin) | compute.go |
+| COMPUTE_START ignored, not newer | Debug | lc, from, compute, current | compute.go |
+| STALE_COMPUTE | Debug | lc, from, type, compute, current | compute.go |
+| SNAPSHOT_MOVED to the new computation | Info | lc, snapshot, compute | compute.go |
 | SOLUTION | Info | lc, board, total | app.go |
 | WORK_REQUEST ignored, sender is down | Warn | lc, from | app.go |
 | TASK_SENT | Info | lc, to, count | app.go |
@@ -549,6 +609,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 | SNAPSHOT_REJECTED, members changed | Warn | lc, snapshot, snapshotMembers, members | rollback.go |
 | SNAPSHOT_INCOMPLETE dropped | Info | lc, snapshot, missing | rollback.go |
 | STALE_EPOCH | Debug | lc, from, type, epoch, current | rollback.go |
+| ROLLBACK of an older computation, state kept | Info | lc, epoch, compute, current | rollback.go |
 | EPOCH_DEFERRED | Debug | lc, from, type, epoch, current | rollback.go |
 | ROLLBACK skipped, no computation | Info | lc | rollback.go |
 | ROLLBACK_START | Info | lc, epoch, snapshot, dead, boards, solutions, members | rollback.go |
@@ -567,8 +628,9 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 | COMPUTATION_TERMINATED | Info | lc, solutions | termination.go |
 | COMPUTATION_RESUMED | Info | lc, node / from / leader | termination.go |
 | KILLED | Info | lc, leader, neighbors | kill.go |
-| KILLED, message dropped | Debug | lc, dir (in/out), type | kill.go |
-| REVIVED | Info | lc, via | kill.go |
+| KILLED, message dropped | Debug | lc, dir (out), type | kill.go |
+| KILL stop consuming failed | Error | lc, err | kill.go |
+| REVIVED | Info | lc, via, inc | kill.go |
 | KEEPER_SYNC_SENT | Info | lc, to, snapshot, epoch | keepersync.go |
 | KEEPER_SYNC_RECV | Info | lc, from, snapshot, epoch, nodes | keepersync.go |
 | KEEPER_SYNC ignored | Info | lc, from, snapshot, own, keeper | keepersync.go | election.go |
@@ -586,7 +648,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 | JOINING, message dropped | Debug | lc, from, type | join.go |
 | JOIN retry later, election running | Info | lc, via | join.go |
 | NODE_JOINED | Info | lc, node, neighbors, members | join.go |
-| JOINED | Info | lc, leader, neighbors, epoch, n | join.go |
+| JOINED | Info | lc, leader, neighbors, epoch, compute | join.go |
 | LEAVE_START | Info | lc, neighbors, leader | leave.go |
 | WORK_HANDED_OVER | Info | lc, to, boards, solutions | leave.go |
 | TASK_FORWARDED | Info | lc, from, to, boards, solutions | leave.go |
@@ -601,7 +663,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 
 | msg | Level | Fields | Line |
 |---|---|---|---|
-| connecting to RabbitMQ | Info | lc=0, url (redacted) | 95 |
+| connecting to RabbitMQ | Info | lc=0, urls (redacted), queueType | 95 |
 | COLLECTOR_START | Info | lc, nodes | 116 |
 | unexpected message | Warn | lc, from, type | 125 |
 | duplicate result | Warn | lc, snapshot, node | 141 |
@@ -654,13 +716,13 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 - One test: `go test -run TestRollback ./internal/node`.
 - No test needs RabbitMQ. They use the in-memory transport (`internal/transport/memory.go`), some with `DelayTransport`.
 - Node tests use heartbeat 10 ms, failure timeout 60 ms, election 40 ms (`internal/node/membership_test.go`) and a step of 1 ms. `TestSlowNode` uses the real timing (1 s, 6 s, 3 s).
-- Packages without tests: `internal/logging`, `internal/collector`, `cmd/*`. `rabbit.go` has no test.
+- Packages without tests: `internal/logging`, `internal/collector`, `cmd/*`. `rabbit.go` has no test (it needs a broker); the reconnect, quorum queues and the cluster were not run in this environment.
 
 **Test files**
 
 `internal/api/server_test.go`: every endpoint's success and error codes.
 - TestStatus, TestStatusHasDelays;
-- TestCompute: 400 and 409; TestComputeNotLeader: 409 `NOT_LEADER` with `leader` = n0 on a joined node, the leader refuses a second computation (`ErrComputeRunning`), the total is still 92; TestComputeNoLeader: 409 `NO_LEADER` during the election;
+- TestCompute: 400 and 409; TestComputeOnAnyNode: `POST /compute` on a joined node that is not the leader answers 200 with its timestamp, the computation reaches the leader (which then refuses a second one), 92 on both; TestComputeWithoutLeader: 200 during the election at start, 409 `JOINING` on a joining node;
 - TestSnapshot, TestSnapshotOld (also the next free ID without `id`);
 - TestLastSnapshot (keepers answer 200 with total 92, another node NOT_KEEPER naming the leader, NO_SNAPSHOT after a new computation), TestLastSnapshotNone;
 - TestKillRevive (409 KILLED / NOT_KILLED, killed in /status, revive via the former neighbor or the given via), TestReviveNoVia (400);
@@ -671,7 +733,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 - TestPanicRecovered: 500, and the server keeps working;
 - TestSetDelay, TestSetDelayBadInput (a bad request changes nothing), TestSetDelayLimit (1499 ms passes, 1500 ms is rejected).
 
-`internal/api/openapi_test.go`: TestOpenAPIRoutes (routes of `server.go` = paths of `docs/openapi.yaml`), TestOpenAPIStatusFields (`/status` fields = the Status schema).
+`internal/api/openapi_test.go`: TestOpenAPIRoutes (routes of `server.go` = paths of `docs/openapi.yaml`), TestOpenAPIStatusFields (`/status` fields = the Status schema), TestOpenAPIErrorCodes (codes in `errors.go` = the Error enum).
 
 `internal/node/`:
 
@@ -679,15 +741,17 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 |---|---|
 | `app_test.go` | `processTask` (children, last board, solution, whole tree = 92 for N = 8); `onWorkRequest` (gives the first half; empty TASK with < 2 boards); `onTask`. |
 | `compute_test.go` | TestDistributedCompute: 5 nodes with random delays find 92 solutions (started on the leader A). |
-| `compute_leader_test.go` | TestComputeNSpreadsByHeartbeat: with real timing and no steps (no TASK), every node knows `computeN` within 2 heartbeats of the start. TestComputeLeaderDiesBeforeSnapshot: the leader dies 2 s after the start, its successor got no boards (its WORK_REQUESTs are dropped) and knows N only from HEARTBEAT_ACK; it restarts the computation (rollback to snapshot 0), 92. |
+| `compute_any_test.go` | TestComputeSpreadsByFlood: with real timing and no steps, a computation started on n3 (not the leader) is on every node within half a heartbeat. TestComputeOnAnyNode (ring5, mesh5): started on n3, 92, a second start on n1 is refused. TestConcurrentCompute: n1 and n3 start at the same time with COMPUTE_START dropped; all nodes end with the larger timestamp (learned from TASK, WORK_REQUEST, heartbeats), the origin of the other one switched, 92. TestComputeWithoutLeader: started right after the leader died, 92. TestComputeLeaderDiesBeforeSnapshot: the leader dies 2 s after the start, its successor got no boards and knows the computation only from COMPUTE_START; it restarts it (rollback to snapshot 0), 92. |
+| `fence_test.go` | TestKillLeavesQueue: messages for a killed node wait in its queue; revived, it purges them and joins. TestCutOff (ring5, mesh5; a node and the leader): cut off the network (`Memory.Disconnect`) until the others rolled back, then back: `TRANSPORT_UP`, `FENCED`, joins again without another rollback, 92 (nothing counted twice; without fencing the test ends with two leaders or a broken graph). TestShortCutOff: a cut of a third of the failure timeout changes nothing (messages sent meanwhile wait, no boards are lost). TestDuplicateDropped: a duplicate and a message of an older incarnation are dropped. |
+| `clock_test.go` | TestLamportClockCondition: on a run with a computation, snapshots and a failure, lc(RECV) > lc(SEND) for every message. |
 | `delay_test.go` | TestSnapshotsWithDelays: Ring(5) with DelayTransport; snapshots catch boards in channels and count 92. TestCheckDelays: just under 1.5 s passes, at the limit is rejected. TestSlowNode: ring5 and mesh5 with the real timing, the slow node (send 1000 ms or 600 + 400 + 200 ms) is the leader n0, which starts the computation, the snapshots start on n2: no NODE_DOWN or LEADER_DOWN, no election after the start, a snapshot catches boards in channels, termination with 92. |
 | `errors_test.go` | Errors of StartCompute and StartSnapshot (running, old ID); calls on a stopped node. |
-| `membership_test.go` | On ring5, mesh5 and tree7: election at start, node down, leader down, leader and successor down, old leader restarts and takes over again, concurrent elections, single node is its own leader and sends nothing, computation alongside elections, no false failures at the CheckDelays limit. |
+| `membership_test.go` | On ring5, mesh5 and tree7: election at start, node down, leader down, leader and successor down, old leader restarts (with `-topology`) and is fenced, joins again after n1 in the order, n1 stays the leader, concurrent elections, single node is its own leader and sends nothing, computation alongside elections, no false failures at the CheckDelays limit. |
 | `repair_test.go` | TestRepair (7 cases: tree root, inner node, leaf; line middle; ring; mesh; root + child), then a snapshot over all live nodes; tree root repair edges; a WORK_REQUEST to a dead node does not block; a snapshot is aborted when a node dies and the next one passes. |
-| `topologies_test.go` | TestTopologies: N = 8 plus repeated snapshots on single, pair, line5, ring5, mesh5, tree7 (snapshots from root and from a leaf; the computation always starts on the leader), seeds 1 and 2. |
+| `topologies_test.go` | TestTopologies: N = 8 plus repeated snapshots on single, pair, line5, ring5, mesh5, tree7 (snapshots from root and from a leaf, started right after the computation, so they run while COMPUTE_START spreads), seeds 1 and 2. |
 | `rollback_test.go` | TestRollback: 5 scenarios (node, leader, two in sequence, two at once, no snapshot) × tree7, ring5, mesh5 with 2 ms + 2 ms delays. Every snapshot = 92; at the end the live nodes hold 92 solutions. TestSnapshotCompleteAtDelayLimit: Tree(7,2) at the CheckDelays limit stores `lastComplete`. |
 | `join_test.go` | Join before the computation (2 neighbors including via, gets work, 92, epoch 0); join during the computation; restart with `-join` after a failure (same epoch, its WORK_REQUESTs get answers); a joining node with a smaller ID does not become leader and goes last in the order. |
-| `termination_test.go` | Termination on ring5, mesh5, tree7 (also with delays): detected once by the leader with 92, at most 2 automatic snapshots, WORK_REQUESTs stop. After a rollback; leader dies right after the detection; join after the termination; second computation (StartCompute on a non-leader gives NotLeaderError naming n0, then on the leader, 92 again); backoff of an idle node; a failure in a second computation never rolls back to a snapshot of the first. |
+| `termination_test.go` | Termination on ring5, mesh5, tree7 (also with delays): detected once by the leader with 92, at most 2 automatic snapshots, WORK_REQUESTs stop. After a rollback; leader dies right after the detection; join after the termination; second computation started on n2 (not the leader; its timestamp is larger than the first one's), 92 again; backoff of an idle node; a failure in a second computation never rolls back to a snapshot of the first. |
 | `kill_test.go` | Kill a node and the leader during the computation: the killed node sends nothing and answers Status, rollback, revive rejoins with 2 neighbors, 92. Revive before the failure is detected: the leader removes and re-adds the node (NODE_DOWN, rollback), 92. |
 | `keepersync_test.go` | On ring5, mesh5, tree7: the leader and then the new leader die, or the successor and then the leader, with no new snapshot: the new keeper got KEEPER_SYNC and the second rollback uses the old snapshot, 92. |
 | `leave_test.go` | TestLeave (ring5, mesh5, tree7 leaf, inner node and leader, ring5 leader): graph repaired, no rollback (epoch 0), 92. A failure after a leave rolls back correctly. A leave during a snapshot aborts it, and the next snapshot passes. |
@@ -695,8 +759,8 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 Other packages:
 - `internal/queens/queens_test.go`: Valid, Children (copies, no shared memory), CountSolutions (also from a partial board).
 - `internal/topology/topology_test.go`: generators, tree shape, Validate errors, Load.
-- `internal/transport/delay_test.go`: FIFO, Send does not block, delay applied, change at runtime, Close does not hang, delays do not limit throughput.
-- `internal/transport/memory_test.go`: FIFO with random delays, Close.
+- `internal/transport/delay_test.go`: FIFO, Send does not block, delay applied, change at runtime, Close does not hang, delays do not limit throughput, StopConsuming / Purge / Consume again.
+- `internal/transport/memory_test.go`: FIFO with random delays, Close, Purge (also a message already on the way), Disconnect / Reconnect (messages to and from the cut node wait).
 
 ## 10. Running on 3 machines
 
@@ -710,8 +774,8 @@ Other packages:
 - Not found: any check that the ID matches the machine.
 
 **RabbitMQ**
-- Host and credentials come only from `AMQP_URL` on every machine. The same URL can be used everywhere, pointing to the RabbitMQ host.
-- In `docker-compose.yml` RabbitMQ publishes 5672 (AMQP) and 15672 (management UI) on the host where it runs.
+- Hosts and credentials come only from `AMQP_URL` on every machine. The same list can be used everywhere: all brokers of the cluster, e.g. `amqp://u:p@<host>:5672/,amqp://u:p@<host>:5673/,amqp://u:p@<host>:5674/`.
+- `docker-compose.yml` runs the three brokers on one host (ports 5672–5674, UI 15672–15674). For brokers on separate machines, each needs the same cookie, the `rabbitmq.conf` with the three node names resolvable between them, and ports 4369 and 25672 open between the brokers (not in this repository).
 - The user comes from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` in that machine's `.env`.
 
 **Topology files**
@@ -726,4 +790,4 @@ Other packages:
 **Other things that must be the same everywhere**
 - The same build: the timing constants are compiled in (section 8).
 - No clock synchronization is needed: timeouts use only the local clock, and log ordering uses the Lamport `lc`.
-- Network: each node's REST port must be reachable from wherever curl runs. AMQP port 5672 on the RabbitMQ host must be reachable from all machines.
+- Network: each node's REST port must be reachable from wherever curl runs. The AMQP ports of the brokers must be reachable from all machines.

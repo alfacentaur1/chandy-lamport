@@ -1,0 +1,135 @@
+package node
+
+import (
+	"testing"
+	"time"
+
+	"chandy-lamport-global-snapshot/internal/topology"
+	"chandy-lamport-global-snapshot/internal/transport"
+)
+
+// A killed node does not take anything from its queue: messages for it
+// wait there like for a dead machine. Revived, it drops them (they were
+// meant for its previous incarnation) and joins again.
+func TestKillLeavesQueue(t *testing.T) {
+	c := startCluster(t, topology.Ring(nodeIDs(5)))
+	c.waitRepaired(t, "start")
+	c.kill(t, "n3")
+
+	const count = 20
+	for i := range count {
+		// No incarnation: a node would handle them, the test sees if it did.
+		c.mem.Send("n3", transport.Msg{From: "x", Type: transport.TypeNodeLeft, Node: "n9", Clock: i})
+	}
+	time.Sleep(10 * c.tm.heartbeat)
+	// One message of each link may wait in its goroutine, not counted.
+	if got := c.mem.Queued("n3"); got < count-1 {
+		t.Fatalf("%d messages wait for the killed n3, want at least %d", got, count-1)
+	}
+
+	c.leader = "n0"
+	c.waitRepaired(t, "failure of n3")
+	c.revive(t, "n3", "")
+	c.waitRepaired(t, "n3 joined again")
+	if len(c.events.find("QUEUE_PURGED")) == 0 {
+		t.Error("n3 did not purge its queue on revive")
+	}
+	if got := c.mem.Queued("n3"); got >= count {
+		t.Errorf("%d messages still wait for n3 after the revive", got)
+	}
+}
+
+// runCutOff computes N=8 on g, cuts victim off the network (like a
+// pulled cable) after a complete snapshot, until the others have
+// declared it dead and rolled back, then connects it again. The node
+// still has its old state, which the rollback gave to the others: it
+// must be fenced, restart and join again, and the result is still 92,
+// so nothing was counted twice.
+func runCutOff(t *testing.T, g topology.Graph, victim, newLeader string) {
+	c := startCluster(t, g)
+	c.waitRepaired(t, "start")
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
+		t.Fatal(err)
+	}
+	c.waitWork(t, []string{victim})
+	id, _ := c.takeSnapshot(t)
+	c.waitComplete(t, id)
+
+	c.mem.Disconnect(victim)
+	c.killed[victim] = true // not live for the checks while cut off
+	c.leader = newLeader
+	c.waitRepaired(t, "failure of "+victim)
+	epoch := c.waitRollback(t, 0)
+
+	c.mem.Reconnect(victim)
+	delete(c.killed, victim)
+	c.waitRepaired(t, victim+" fenced and joined again")
+	fenced := false
+	for _, e := range c.events.find("FENCED") {
+		fenced = fenced || e.node == victim
+	}
+	if !fenced {
+		t.Errorf("%s was not fenced", victim)
+	}
+	if up := c.events.find("TRANSPORT_UP"); len(up) == 0 || up[0].node != victim {
+		t.Errorf("TRANSPORT_UP %v, want it on %s", up, victim)
+	}
+	c.checkEpoch(t, epoch) // the join after the fencing needs no rollback
+	c.waitTerminated(t, 1)
+	c.checkSolutions(t)
+}
+
+func TestCutOff(t *testing.T) {
+	for _, gr := range graphs[:2] { // ring5, mesh5
+		t.Run(gr.name+"/node", func(t *testing.T) {
+			t.Parallel()
+			runCutOff(t, gr.g, "n3", "n0")
+		})
+		// The cut-off leader announces itself again when it is back;
+		// the new leader n1 fences it.
+		t.Run(gr.name+"/leader", func(t *testing.T) {
+			t.Parallel()
+			runCutOff(t, gr.g, "n0", "n1")
+		})
+	}
+}
+
+// A short cut (well under the failure timeout) changes nothing: the
+// messages waited in the queue, nobody is declared dead or fenced.
+func TestShortCutOff(t *testing.T) {
+	c := startCluster(t, topology.Ring(nodeIDs(5)))
+	c.waitRepaired(t, "start")
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
+		t.Fatal(err)
+	}
+	c.waitWork(t, []string{"n3"})
+	c.mem.Disconnect("n3")
+	time.Sleep(c.tm.timeout / 3)
+	c.mem.Reconnect("n3")
+
+	c.waitTerminated(t, 1)
+	c.checkSolutions(t)
+	for _, ev := range []string{"NODE_DOWN", "FENCED", "ROLLBACK_START"} {
+		if list := c.events.find(ev); len(list) > 0 {
+			t.Errorf("%s after a short cut: %v", ev, list)
+		}
+	}
+}
+
+// A message delivered twice (RabbitMQ does that when an acknowledgement
+// is lost) is handled once; a message of an older incarnation of its
+// sender is dropped.
+func TestDuplicateDropped(t *testing.T) {
+	n, _ := newTestNode(t, "A", "B")
+	task := func(inc int64, seq uint64) transport.Msg {
+		return transport.Msg{From: "B", Type: transport.TypeTask, Inc: inc, Seq: seq, N: 8, Boards: [][]int{{0}}}
+	}
+	n.handle(task(5, 1))
+	n.handle(task(5, 1)) // duplicate
+	n.handle(task(5, 2))
+	n.handle(task(4, 9)) // older incarnation
+	n.handle(task(6, 1)) // B restarted
+	if got := len(n.app.Pending); got != 3 {
+		t.Errorf("%d boards, want 3", got)
+	}
+}

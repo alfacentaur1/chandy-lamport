@@ -48,7 +48,7 @@ func TestSnapshotsWithDelays(t *testing.T) {
 	}()
 
 	first := nodes["n0"]
-	if err := first.StartCompute(8); err != nil {
+	if _, err := first.StartCompute(8); err != nil {
 		t.Fatalf("StartCompute: %v", err)
 	}
 
@@ -162,7 +162,7 @@ func runSlowNode(t *testing.T, g topology.Graph, slow string, send, recv, jitter
 	time.Sleep(3 * (send + recv + jitter))
 	settled := time.Now()
 
-	if err := c.nodes[slow].StartCompute(8); err != nil {
+	if _, err := c.nodes[slow].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
 	withChannels := 0
