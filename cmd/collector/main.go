@@ -87,7 +87,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	log.Info("connecting to RabbitMQ", "lc", 0, "urls", urls, "queueType", cfg.QueueType) // before the clock starts
+	// The collector's Lamport clock exists from the start: the first
+	// line is its first event, and the transport logs with it too.
+	var clock logging.Clock
+	log.Info("connecting to RabbitMQ", "lc", clock.Tick(), "urls", urls, "queueType", cfg.QueueType)
+	cfg.Clock = clock.Now
 
 	tr, err := transport.NewRabbit(cfg, log)
 	if err != nil {
@@ -103,7 +107,6 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var clock logging.Clock
 	snaps := make(map[int]*pending) // snapshot ID -> results so far
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()

@@ -542,15 +542,15 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 - The clock also orders the computations (section 6).
 
 **Exceptions**
-- `dropping malformed message` uses the default slog logger, so it goes to stderr, not to the file (`internal/transport/rabbit.go`).
+- On a node, `connecting to RabbitMQ` and the first `RABBITMQ_CONNECTED` have no `lc`: they are logged before the node and its Lamport clock exist (the transport is created first). The transport's later lines have `lc` (`SetClock`, `internal/transport/rabbit.go`). The collector creates its clock first, so all its lines have `lc`.
 - Under `run.sh`, stderr goes to `logs/<id>.err`.
 
 ### Node events
 
 | msg | Level | Fields | Where |
 |---|---|---|---|
-| connecting to RabbitMQ | Info | lc=0, urls (redacted), queueType | cmd/node/main.go |
-| RABBITMQ_CONNECTED | Info | lc, broker (1-based), of | transport/rabbit.go |
+| connecting to RabbitMQ | Info | no lc, urls (redacted), queueType | cmd/node/main.go |
+| RABBITMQ_CONNECTED | Info | lc (none at startup), broker (1-based), of | transport/rabbit.go |
 | RABBITMQ_DISCONNECTED | Warn | lc, err | transport/rabbit.go |
 | RabbitMQ reconnect failed | Warn | lc, err, retryIn | transport/rabbit.go |
 | RabbitMQ consume failed | Error | lc, err | transport/rabbit.go |
@@ -659,13 +659,13 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 | LEAVING, message ignored | Debug | lc, from, type | leave.go |
 | delayed send failed | Error | lc, to, type, err | transport/delay.go |
 | delay transport closed, dropped unsent messages | Warn | lc, count | transport/delay.go |
-| dropping malformed message | Warn | err, body; no lc, default logger | transport/rabbit.go |
+| dropping malformed message | Warn | lc, err, body | transport/rabbit.go |
 
 ### Collector events (`cmd/collector/main.go`)
 
 | msg | Level | Fields | Line |
 |---|---|---|---|
-| connecting to RabbitMQ | Info | lc=0, urls (redacted), queueType | 95 |
+| connecting to RabbitMQ | Info | lc (the collector's first event), urls (redacted), queueType | 90 |
 | COLLECTOR_START | Info | lc, nodes | 116 |
 | unexpected message | Warn | lc, from, type | 125 |
 | duplicate result | Warn | lc, snapshot, node | 141 |

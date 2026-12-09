@@ -99,7 +99,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	log.Info("connecting to RabbitMQ", "lc", 0, "urls", urls, "queueType", cfg.QueueType) // the node and its clock do not exist yet
+	// No lc: the node and its Lamport clock do not exist yet (the
+	// transport is created before the node). The same holds for the
+	// transport's first RABBITMQ_CONNECTED; its later lines have lc.
+	log.Info("connecting to RabbitMQ", "urls", urls, "queueType", cfg.QueueType)
 
 	rabbit, err := transport.NewRabbit(cfg, log)
 	if err != nil {

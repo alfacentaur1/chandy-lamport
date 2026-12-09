@@ -37,6 +37,10 @@ type RabbitConfig struct {
 	// Prefetch is how many unacknowledged messages the broker sends
 	// ahead to the consumer.
 	Prefetch int
+
+	// Clock returns the Lamport time for the log lines (lc); SetClock
+	// can set it later. Until it is set, lines have no lc.
+	Clock func() int
 }
 
 // DefaultRabbitConfig returns the configuration used by the programs
@@ -96,6 +100,7 @@ const (
 type Rabbit struct {
 	cfg RabbitConfig
 	log *slog.Logger
+	now atomic.Pointer[func() int] // Lamport time for log lines; nil = none yet
 
 	mu        sync.Mutex
 	conn      *amqp.Connection
@@ -103,7 +108,6 @@ type Rabbit struct {
 	declared  map[string]bool // queues already declared on this connection
 	connected atomic.Bool     // written under mu; read without it by Connected, which must not wait for a publish
 	next      int             // index of the URL to try first
-	now       func() int      // node's Lamport time for log lines, nil = 0
 
 	pending []outgoing // outgoing buffer: sent while disconnected, published after the reconnect
 
@@ -140,6 +144,9 @@ func NewRabbit(cfg RabbitConfig, log *slog.Logger) (*Rabbit, error) {
 		cfg.Prefetch = 1
 	}
 	r := &Rabbit{cfg: cfg, log: log, done: make(chan struct{})}
+	if cfg.Clock != nil {
+		r.now.Store(&cfg.Clock)
+	}
 	closed, err := r.connect()
 	if err != nil {
 		return nil, err
@@ -152,17 +159,17 @@ func NewRabbit(cfg RabbitConfig, log *slog.Logger) (*Rabbit, error) {
 // SetClock sets the function that returns the node's Lamport time,
 // logged as lc. Safe to call from any goroutine.
 func (r *Rabbit) SetClock(now func() int) {
-	r.mu.Lock()
-	r.now = now
-	r.mu.Unlock()
+	r.now.Store(&now)
 }
 
-// lc returns the Lamport time for a log line; r.mu must be held.
-func (r *Rabbit) lc() int {
-	if r.now == nil {
-		return 0
+// logEvent writes a log line with the Lamport time lc first, once a
+// clock is set (before, e.g. while the node is created, without lc).
+// Safe to call from any goroutine.
+func (r *Rabbit) logEvent(level slog.Level, msg string, args ...any) {
+	if now := r.now.Load(); now != nil {
+		args = append([]any{"lc", (*now)()}, args...)
 	}
-	return r.now()
+	r.log.Log(context.Background(), level, msg, args...)
 }
 
 // connect dials the brokers in turn, starting with r.next, and sets up
@@ -205,10 +212,10 @@ func (r *Rabbit) connect() (chan *amqp.Error, error) {
 		r.flush()
 		if r.consuming {
 			if err := r.startConsumer(); err != nil {
-				r.log.Error("RabbitMQ consume failed", "lc", r.lc(), "err", err)
+				r.logEvent(slog.LevelError, "RabbitMQ consume failed", "err", err)
 			}
 		}
-		r.log.Info("RABBITMQ_CONNECTED", "lc", r.lc(), "broker", idx+1, "of", len(r.cfg.URLs))
+		r.logEvent(slog.LevelInfo, "RABBITMQ_CONNECTED", "broker", idx+1, "of", len(r.cfg.URLs))
 		r.mu.Unlock()
 		return closed, nil
 	}
@@ -242,7 +249,7 @@ func (r *Rabbit) supervise(closed chan *amqp.Error) {
 				break
 			}
 			r.mu.Lock()
-			r.log.Warn("RabbitMQ reconnect failed", "lc", r.lc(), "err", err, "retryIn", backoff)
+			r.logEvent(slog.LevelWarn, "RabbitMQ reconnect failed", "err", err, "retryIn", backoff)
 			r.mu.Unlock()
 			backoff = min(2*backoff, rabbitBackoffMax)
 		}
@@ -258,7 +265,7 @@ func (r *Rabbit) disconnected(err *amqp.Error) {
 	}
 	r.connected.Store(false)
 	r.stopConsumer()
-	r.log.Warn("RABBITMQ_DISCONNECTED", "lc", r.lc(), "err", err)
+	r.logEvent(slog.LevelWarn, "RABBITMQ_DISCONNECTED", "err", err)
 }
 
 // declare creates the queue of the given node if it does not exist.
@@ -353,7 +360,7 @@ func (r *Rabbit) Send(to string, m Msg) error {
 func (r *Rabbit) buffer(msg outgoing) {
 	if len(r.pending) >= maxOutgoing {
 		r.pending = r.pending[1:]
-		r.log.Warn("RabbitMQ outgoing buffer full, oldest message dropped", "lc", r.lc())
+		r.logEvent(slog.LevelWarn, "RabbitMQ outgoing buffer full, oldest message dropped")
 	}
 	r.pending = append(r.pending, msg)
 }
@@ -364,14 +371,14 @@ func (r *Rabbit) flush() {
 	sent := 0
 	for len(r.pending) > 0 {
 		if err := r.publish(r.pending[0]); err != nil {
-			r.log.Warn("RabbitMQ outgoing buffer not flushed", "lc", r.lc(), "err", err, "left", len(r.pending))
+			r.logEvent(slog.LevelWarn, "RabbitMQ outgoing buffer not flushed", "err", err, "left", len(r.pending))
 			break
 		}
 		r.pending = r.pending[1:]
 		sent++
 	}
 	if sent > 0 {
-		r.log.Info("RABBITMQ_BUFFER_FLUSHED", "lc", r.lc(), "messages", sent)
+		r.logEvent(slog.LevelInfo, "RABBITMQ_BUFFER_FLUSHED", "messages", sent)
 	}
 }
 
@@ -489,7 +496,7 @@ func (r *Rabbit) pump(sub *consumer, deliveries <-chan amqp.Delivery) {
 
 		m, err := Decode(d.Body)
 		if err != nil {
-			slog.Warn("dropping malformed message", "err", err, "body", string(d.Body))
+			r.logEvent(slog.LevelWarn, "dropping malformed message", "err", err, "body", string(d.Body))
 			_ = d.Reject(false)
 			continue
 		}
