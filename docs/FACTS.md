@@ -1,6 +1,6 @@
 # Fact sheet for the user documentation
 
-Everything here is taken from the code and scripts on branch `feature/rollback`. References name the file (and the function where it helps). "not found" means the repository has no such thing. The REST API is also described in `docs/openapi.yaml` (OpenAPI 3.1).
+Everything here is taken from the code and scripts in this repository. References name the file (and the function where it helps). "not found" means the repository has no such thing. The REST API is also described in `docs/openapi.yaml` (OpenAPI 3.1).
 
 ## 1. Setup
 

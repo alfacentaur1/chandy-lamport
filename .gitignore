@@ -2,3 +2,5 @@
 logs/
 .idea
 bin/
+.claude/
+CLAUDE.local.md
