@@ -673,16 +673,16 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 
 | msg | Level | Fields | Line |
 |---|---|---|---|
-| connecting to RabbitMQ | Info | lc (the collector's first event), urls (redacted), queueType | 90 |
-| COLLECTOR_START | Info | lc, nodes | 116 |
-| unexpected message | Warn | lc, from, type | 125 |
-| duplicate result | Warn | lc, snapshot, node | 141 |
-| RESULT_RECV | Debug | lc, snapshot, node, have, want | 144 |
-| SNAPSHOT_TIMEOUT | Warn | lc, snapshot, have, missing | 156 |
-| COLLECTOR_STOP | Info | lc | 162 |
-| SNAPSHOT_REPORT | Info | lc, snapshot, epoch, nodes, solutions, remaining, inChannels, total, terminated | 170 |
-| computation finished | Info | lc, snapshot, solutions | 174 |
-| computation running | Info | lc, snapshot, found, expectedTotal | 176 |
+| connecting to RabbitMQ | Info | lc (the collector's first event), urls (redacted), queueType | 93 |
+| COLLECTOR_START | Info | lc, nodes | 114 |
+| unexpected message | Warn | lc, from, type | 123 |
+| duplicate result | Warn | lc, snapshot, node | 139 |
+| RESULT_RECV | Debug | lc, snapshot, node, have, want | 142 |
+| SNAPSHOT_TIMEOUT | Warn | lc, snapshot, have, missing | 154 |
+| COLLECTOR_STOP | Info | lc | 160 |
+| SNAPSHOT_REPORT | Info | lc, snapshot, epoch, nodes, solutions, remaining, inChannels, total, terminated | 168 |
+| computation finished | Info | lc, snapshot, solutions | 172 |
+| computation running | Info | lc, snapshot, found, expectedTotal | 174 |
 
 ## 8. Delays
 
