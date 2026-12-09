@@ -95,6 +95,13 @@ func run() error {
 	}
 	defer logFile.Close()
 
+	// No lc, like the next line: the node's clock does not exist yet.
+	if addrs, err := net.InterfaceAddrs(); err != nil {
+		log.Warn("cannot list the network interfaces, ID not checked", "err", err)
+	} else if w := idWarning(*id, addrs); w != "" {
+		log.Warn("ID_NOT_LOCAL", "id", *id, "reason", w)
+	}
+
 	cfg, urls, err := transport.RabbitConfigFromEnv()
 	if err != nil {
 		return err

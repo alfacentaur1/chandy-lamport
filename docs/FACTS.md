@@ -549,6 +549,8 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 
 | msg | Level | Fields | Where |
 |---|---|---|---|
+| ID_NOT_LOCAL | Warn | no lc, id, reason | cmd/node/main.go, idcheck.go |
+| cannot list the network interfaces, ID not checked | Warn | no lc, err | cmd/node/main.go |
 | connecting to RabbitMQ | Info | no lc, urls (redacted), queueType | cmd/node/main.go |
 | RABBITMQ_CONNECTED | Info | lc (none at startup), broker (1-based), of | transport/rabbit.go |
 | RABBITMQ_DISCONNECTED | Warn | lc, err | transport/rabbit.go |
@@ -773,7 +775,7 @@ Other packages:
 - Exactly the `-id` string. It is not derived from the machine's address. The code never connects to the host in the ID.
 - The ID is used as the RabbitMQ queue name `node.<id>`, in messages and in the log file name.
 - The host part matters only for people and scripts: `run.sh` prints `curl http://<id>/…`. So the ID should be `<reachable IP>:<REST port>`, and it must be unique.
-- Not found: any check that the ID matches the machine.
+- At startup the node warns (`ID_NOT_LOCAL`, it does not stop) if the host of the ID is not an IP address, is `0.0.0.0`, or is not an address of any interface of the machine; a loopback address such as `127.0.0.1` is fine (`idWarning`, `cmd/node/idcheck.go`, `TestIDWarning`).
 
 **RabbitMQ**
 - Hosts and credentials come only from `AMQP_URL` on every machine. The same list can be used everywhere: all brokers of the cluster, e.g. `amqp://u:p@<host>:5672/,amqp://u:p@<host>:5673/,amqp://u:p@<host>:5674/`.
