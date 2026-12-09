@@ -15,8 +15,10 @@ info:
     endpoint that talks to the node's event loop answers 503 NODE_STOPPED
     after the node has stopped (Run ended, e.g. after POST /leave).
 
-    The timing is fixed: heartbeat 1 s, failure timeout 6 s, election
-    timeout 3 s, POST /join waits at most 15 s.
+    The timing is set when the node starts (cmd/node -heartbeat,
+    -failure-timeout, -election-timeout; default 1 s, 6 s, 3 s) and must
+    be the same on every node; GET /status shows it. POST /join waits
+    at most 15 s.
 servers:
   - url: http://localhost:8081
     description: a node started with -listen :8081 or an ID with port 8081
@@ -52,6 +54,7 @@ paths:
                 waitingCoordinator: false
                 heartbeatInterval: 1s
                 failureTimeout: 6s
+                electionTimeout: 3s
                 graph:
                   "10.0.0.5:8081": ["10.0.0.6:8081", "10.0.0.9:8081"]
                   "10.0.0.6:8081": ["10.0.0.5:8081", "10.0.0.7:8081"]
@@ -293,9 +296,12 @@ paths:
         message waits send + a random part of jitter, every received one
         recv + a random part of jitter; the order of messages is kept. A
         missing parameter keeps its current value. send + recv + jitter
-        must be under 1.5 s (2 × it < election timeout 3 s and heartbeat
-        1 s + 2 × it < failure timeout 6 s), otherwise the request is
-        rejected and nothing changes.
+        must stay under min(election timeout / 2, (failure timeout -
+        heartbeat) / 2), so that 2 × it < election timeout and heartbeat
+        + 2 × it < failure timeout; otherwise the request is rejected and
+        nothing changes. With the default timing (1 s, 6 s, 3 s) the limit
+        is 1.5 s; for delays of 2 s start every node with e.g.
+        -failure-timeout 10s -election-timeout 6s (limit 3 s).
       operationId: setDelay
       parameters:
         - name: send
@@ -723,6 +729,7 @@ components:
         - waitingCoordinator
         - heartbeatInterval
         - failureTimeout
+        - electionTimeout
         - graph
         - lastSnapshotAborted
         - epoch
@@ -790,6 +797,9 @@ components:
         failureTimeout:
           type: string
           description: Silence after which a node is considered dead, e.g. "6s".
+        electionTimeout:
+          type: string
+          description: How long an election waits for OK and for COORDINATOR, e.g. "3s".
         graph:
           type: object
           description: This node's copy of the graph of live nodes (node -> its neighbors).

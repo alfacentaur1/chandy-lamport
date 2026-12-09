@@ -26,9 +26,18 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
+	return newTestEnvTiming(t, node.DefaultTiming)
+}
+
+// newTestEnvTiming is newTestEnv with a node of the given timing.
+func newTestEnvTiming(t *testing.T, tm node.Timing) *testEnv {
+	t.Helper()
 
 	tr := transport.NewDelay(transport.NewMemory(0), slog.New(slog.DiscardHandler))
 	n := node.New("A", []string{"B"}, tr, slog.New(slog.DiscardHandler))
+	if err := n.SetTiming(tm); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	runDone := make(chan struct{})
@@ -658,6 +667,18 @@ func TestSetDelayLimit(t *testing.T) {
 	if send, recv, jitter := env.api.delays.Delays(); send != 1499*time.Millisecond || recv != 0 || jitter != 0 {
 		t.Errorf("delays = %v %v %v, want 1.499s 0s 0s", send, recv, jitter)
 	}
+}
+
+// The limit follows the node's timing: with -failure-timeout 10s
+// -election-timeout 6s it is 3 s, so delays of 2 s are taken.
+func TestSetDelayLimitOtherTiming(t *testing.T) {
+	env := newTestEnvTiming(t, node.Timing{Heartbeat: time.Second, FailureTimeout: 10 * time.Second,
+		ElectionTimeout: 6 * time.Second})
+	run(t, env.srv, []request{
+		{"POST", "/setDelay?send=2s&recv=0s&jitter=500ms", 200, ""},
+		{"POST", "/setDelay?send=2999ms&jitter=0s", 200, ""},
+		{"POST", "/setDelay?send=3s", 400, "BAD_REQUEST"},
+	})
 }
 
 func TestStatusHasDelays(t *testing.T) {

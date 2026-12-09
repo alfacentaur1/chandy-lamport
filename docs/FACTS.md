@@ -57,6 +57,9 @@ Everything here is taken from the code and scripts in this repository. Reference
 | `-send-delay` | `0` | Delay before each message is sent. |
 | `-recv-delay` | `0` | Delay before each received message is handled. |
 | `-jitter` | `0` | Random extra delay up to this value, added to both. |
+| `-heartbeat` | `1s` (env `HEARTBEAT_INTERVAL`) | Heartbeat interval. Must be the same on every node (section 8). |
+| `-failure-timeout` | `6s` (env `FAILURE_TIMEOUT`) | Silence after which a node is declared dead. Must be the same on every node. |
+| `-election-timeout` | `3s` (env `ELECTION_TIMEOUT`) | How long an election waits for OK and for COORDINATOR. Must be the same on every node. |
 | `-compute` | `0` | Start n-queens with this board size at startup on this node (any node can). A joining node (`-join`) tries again every 500 ms for up to 15 s (`computeWait`) until it has joined; otherwise it logs `compute not started` (`main.go`). |
 
 - `-neighbors` and `-topology` together are an error (`main.go`). So are negative delays, or delays over the CheckDelays limit (`main.go`).
@@ -185,6 +188,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
   | `waitingCoordinator` | Got OK, waiting for COORDINATOR. |
   | `heartbeatInterval` | e.g. `"1s"`. |
   | `failureTimeout` | e.g. `"6s"`. |
+  | `electionTimeout` | e.g. `"3s"`. |
   | `graph` | This node's copy of the graph. |
   | `lastSnapshotAborted` | ID of the last aborted snapshot, 0 if none. |
   | `epoch` | Raised by every rollback. |
@@ -567,7 +571,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 | API panic | Error | lc, method, path, panic | internal/api/middleware.go |
 | API internal error | Error | lc, err | internal/api/errors.go |
 | DELAY_SET | Info | lc, oldSend, oldRecv, oldJitter, send, recv, jitter | internal/api/server.go |
-| START | Info | lc, neighbors | node.go |
+| START | Info | lc, neighbors, heartbeat, failureTimeout, electionTimeout | node.go |
 | STOP | Info | lc | node.go |
 | STOP transport closed | Error | lc | node.go |
 | LEFT | Info | lc | node.go |
@@ -682,7 +686,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 
 **`POST /setDelay`**
 - Query parameters `send`, `recv` and `jitter`, each a Go duration such as `200ms`.
-- A missing parameter keeps its current value. Invalid, negative or over the CheckDelays limit → 400, and nothing changes (`internal/api/errors.go`, `server.go`). The same limit is checked for the startup flags `-send-delay`, `-recv-delay`, `-jitter`.
+- A missing parameter keeps its current value. Invalid, negative or over the CheckDelays limit of the node's timing → 400, and nothing changes (`internal/api/errors.go`, `server.go`). The same limit is checked for the startup flags `-send-delay`, `-recv-delay`, `-jitter`.
 - A demo with one node delayed by 1000 ms works: `POST /setDelay?send=1000ms` (see `scripts/delay_demo.sh`).
 - Applies only to this node's transport (`DelayTransport`), which `cmd/node` always wraps around RabbitMQ (`cmd/node/main.go`).
 - The response and `/status` show the values as strings.
@@ -693,23 +697,29 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 - It applies to all messages: heartbeats, election, collector results.
 - Each message gets its own due time, never earlier than the previous message to the same receiver, so FIFO order is kept (`delay.go`).
 
-**CheckDelays rule** (`internal/node/membership.go`)
-- With `d = send + recv + jitter`, both of these must hold, so `d < 1.5 s`:
+**CheckDelays rule** (`Timing.CheckDelays`, `internal/node/timing.go`)
+- With `d = send + recv + jitter`, both of these must hold with the node's current timing, so `d < min(electionTimeout / 2, (failureTimeout − heartbeat) / 2)`; with the defaults `d < 1.5 s`:
   - `2 × d < electionTimeout`;
   - `heartbeatInterval + 2 × d < failureTimeout`.
-- Checked both by `/setDelay` and by the startup flags (`cmd/node/main.go`).
+- Checked both by `/setDelay` and by the startup flags (`cmd/node/main.go`). Tests: `TestCheckDelays`, `TestCheckDelaysOtherTiming`, API `TestSetDelayLimitOtherTiming`.
+- **Delays of 2 s:** start every node with `-failure-timeout 10s -election-timeout 6s` (limit 3 s: 2 s delay plus up to 1 s of `recv` and `jitter`). Failures are then detected after 10 s instead of 6 s.
 
 **Defaults**
 - All 0: the flags default to `0` and `NewDelay` starts with no delays.
 
-**Timing constants**, the same on all nodes and not configurable (`membership.go`, `node.go`):
+**Timing** (`internal/node/timing.go`, `cmd/node/timing.go`)
 
-| Constant | Value |
-|---|---|
-| heartbeat interval | 1 s |
-| failure timeout | 6 s |
-| election timeout | 3 s |
-| step interval | 500 ms |
+| Value | Default | Set by |
+|---|---|---|
+| heartbeat interval | 1 s | `-heartbeat`, env `HEARTBEAT_INTERVAL` |
+| failure timeout | 6 s | `-failure-timeout`, env `FAILURE_TIMEOUT` |
+| election timeout | 3 s | `-election-timeout`, env `ELECTION_TIMEOUT` |
+| step interval | 500 ms | constant (`node.go`) |
+
+- A flag overrides the environment variable; the variables are Go durations such as `10s`.
+- `Timing.Validate` rejects at startup: heartbeat ≤ 0, failure timeout < 2 × heartbeat, election timeout ≤ 0 or ≥ failure timeout.
+- **All nodes must use the same values.** The leader declares a node dead after its own failure timeout, a node declares the leader dead after its own, and elections and joins wait by them; different values cause false failure detections and elections. Nothing checks it across nodes: compare the `START` log line (it logs the three values) or `/status` (`heartbeatInterval`, `failureTimeout`, `electionTimeout`) of every node.
+- The keepers drop an incomplete snapshot after 3 × failure timeout, and a JOIN is sent again every failure timeout; both scale with it. `POST /join` still waits at most 15 s (`JoinTimeout`).
 
 ## 9. Tests
 
@@ -792,6 +802,6 @@ Other packages:
 - Start exactly one collector, on any machine with `AMQP_URL`. Logs stay on each machine in `logs/`.
 
 **Other things that must be the same everywhere**
-- The same build: the timing constants are compiled in (section 8).
+- The same timing on every node: `-heartbeat`, `-failure-timeout`, `-election-timeout` or the same `HEARTBEAT_INTERVAL`, `FAILURE_TIMEOUT`, `ELECTION_TIMEOUT` in every `.env` (section 8).
 - No clock synchronization is needed: timeouts use only the local clock, and log ordering uses the Lamport `lc`.
 - Network: each node's REST port must be reachable from wherever curl runs. The AMQP ports of the brokers must be reachable from all machines.

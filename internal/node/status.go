@@ -21,6 +21,7 @@ type Status struct {
 	WaitingCoordinator  bool                `json:"waitingCoordinator"`  // got OK, waiting for COORDINATOR
 	HeartbeatInterval   string              `json:"heartbeatInterval"`   // for information, e.g. "1s"
 	FailureTimeout      string              `json:"failureTimeout"`      // for information, e.g. "6s"
+	ElectionTimeout     string              `json:"electionTimeout"`     // for information, e.g. "3s"
 	Graph               map[string][]string `json:"graph"`               // this node's copy of the graph
 	LastSnapshotAborted int                 `json:"lastSnapshotAborted"` // ID, 0 if none
 
@@ -65,6 +66,7 @@ func (n *Node) Status() (Status, error) {
 			WaitingCoordinator: n.elect.waitingCoordinator,
 			HeartbeatInterval:  n.mem.heartbeatInterval.String(),
 			FailureTimeout:     n.mem.failureTimeout.String(),
+			ElectionTimeout:    n.elect.timeout.String(),
 
 			Graph:               copyGraph(n.mem.graph),
 			LastSnapshotAborted: n.lastAbortedID,

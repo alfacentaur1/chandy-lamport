@@ -107,6 +107,14 @@ What the variables do:
   the local broker first spreads the connections, so a machine failure
   breaks only the connections of that machine.
 - `RABBIT_SEED` (optional, default `rabbit1`): see step 5.
+- `HEARTBEAT_INTERVAL`, `FAILURE_TIMEOUT`, `ELECTION_TIMEOUT` (optional,
+  default `1s`, `6s`, `3s`): the timing of the nodes. If you set them,
+  set the **same** values on all three machines; different values cause
+  false failure detections. The defaults allow message delays
+  (`/setDelay`) up to 1.5 s in total; for a demo with 2 s delays use
+  `FAILURE_TIMEOUT=10s` and `ELECTION_TIMEOUT=6s`. Check with
+  `curl -s http://<node>/status` (`heartbeatInterval`, `failureTimeout`,
+  `electionTimeout`) on every node.
 
 ## 4. Firewall
 

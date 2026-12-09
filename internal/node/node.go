@@ -37,6 +37,7 @@ type Node struct {
 	waitingForWork bool          // a WORK_REQUEST is out, no answer yet
 	workRequestTo  string        // where the last WORK_REQUEST went, if node dead, abort and resend to another one
 	stepInterval   time.Duration // how often step runs; tests make it shorter
+	timing         Timing        // heartbeat, failure and election timing (timing.go); set before Run
 	snap           snapshot      // running snapshot, zero value = none
 	lastSnapID     int           // ID of the last finished or aborted snapshot, for old mark to not turn on new snapshot
 	lastAbortedID  int           // ID of the last aborted snapshot, 0 if none, for get status
@@ -97,11 +98,12 @@ func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger
 		stopped:   make(chan struct{}),
 
 		stepInterval: defaultStepInterval,
+		timing:       DefaultTiming,
 		mem: membership{
-			heartbeatInterval: defaultHeartbeatInterval,
-			failureTimeout:    defaultFailureTimeout,
+			heartbeatInterval: DefaultTiming.Heartbeat,
+			failureTimeout:    DefaultTiming.FailureTimeout,
 		},
-		elect:    election{timeout: defaultElectionTimeout},
+		elect:    election{timeout: DefaultTiming.ElectionTimeout},
 		partials: make(map[int]*partialSnapshot),
 
 		lastFrom:   make(map[string]msgOrder),
@@ -141,7 +143,10 @@ func (n *Node) Run(ctx context.Context) error {
 	heartbeat := time.NewTicker(n.mem.heartbeatInterval)
 	defer heartbeat.Stop()
 
-	n.log.Info("START", "lc", n.clock.Tick(), "neighbors", n.neighborList())
+	// The timing must be the same on every node: it is in the log to compare.
+	n.log.Info("START", "lc", n.clock.Tick(), "neighbors", n.neighborList(),
+		"heartbeat", n.timing.Heartbeat, "failureTimeout", n.timing.FailureTimeout,
+		"electionTimeout", n.timing.ElectionTimeout)
 	n.startMembership()
 	if n.joinVia != "" {
 		n.startJoin(n.joinVia) // the leader sends us the members, no election

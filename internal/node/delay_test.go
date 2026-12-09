@@ -114,6 +114,69 @@ func TestCheckDelays(t *testing.T) {
 	}
 }
 
+// Other timeouts move the limit: min(election/2, (failure - heartbeat)/2).
+// Invalid combinations are rejected by Validate.
+func TestCheckDelaysOtherTiming(t *testing.T) {
+	s := time.Second
+	ms := time.Millisecond
+	cases := []struct {
+		tm                 Timing
+		send, recv, jitter time.Duration
+		ok                 bool
+	}{
+		{Timing{s, 10 * s, 6 * s}, 2 * s, 0, 0, true}, // the recommendation for 2 s delays
+		{Timing{s, 10 * s, 6 * s}, 2 * s, 500 * ms, 499 * ms, true},
+		{Timing{s, 10 * s, 6 * s}, 2 * s, 500 * ms, 500 * ms, false}, // 3 s = election/2
+		{Timing{s, 6 * s, 3 * s}, 2 * s, 0, 0, false},                // the defaults: under 1.5 s
+		{Timing{s, 6 * s, 5 * s}, 2 * s, 0, 0, true},                 // (6 - 1)/2 = 2.5 s
+		{Timing{s, 5 * s, 4 * s}, 2 * s, 0, 0, false},                // (5 - 1)/2 = 2 s
+		{Timing{500 * ms, 3 * s, 2 * s}, 999 * ms, 0, 0, true},       // faster heartbeats
+	}
+	for _, tc := range cases {
+		if err := tc.tm.Validate(); err != nil {
+			t.Fatalf("bad test timing %+v: %v", tc.tm, err)
+		}
+		err := tc.tm.CheckDelays(tc.send, tc.recv, tc.jitter)
+		if (err == nil) != tc.ok {
+			t.Errorf("%+v.CheckDelays(%v, %v, %v) = %v, want ok %v", tc.tm, tc.send, tc.recv, tc.jitter, err, tc.ok)
+		}
+	}
+	if got := (Timing{s, 10 * s, 6 * s}).MaxDelay(); got != 3*s {
+		t.Errorf("MaxDelay = %v, want 3s", got)
+	}
+
+	for _, bad := range []Timing{
+		{0, 6 * s, 3 * s},  // no heartbeat
+		{s, 1500 * ms, ms}, // failure < 2 × heartbeat
+		{s, 6 * s, 6 * s},  // election not shorter than failure
+		{s, 6 * s, 0},      // no election timeout
+	} {
+		if bad.Validate() == nil {
+			t.Errorf("Validate(%+v) = nil, want an error", bad)
+		}
+	}
+}
+
+// A node with other timeouts uses them: the status shows them and a
+// node rejects SetTiming with bad values.
+func TestSetTiming(t *testing.T) {
+	n, _ := newTestNode(t, "A")
+	tm := Timing{time.Second, 10 * time.Second, 6 * time.Second}
+	if err := n.SetTiming(tm); err != nil {
+		t.Fatal(err)
+	}
+	if n.Timing() != tm || n.mem.failureTimeout != tm.FailureTimeout || n.elect.timeout != tm.ElectionTimeout ||
+		n.mem.heartbeatInterval != tm.Heartbeat {
+		t.Errorf("timing not applied: %+v", n.Timing())
+	}
+	if err := n.SetTiming(Timing{time.Second, time.Second, time.Second}); err == nil {
+		t.Error("SetTiming with failure < 2 × heartbeat accepted")
+	}
+	if n.Timing() != tm {
+		t.Error("a rejected SetTiming changed the timing")
+	}
+}
+
 // One node whose messages are delayed by at least 1 s, with the real
 // timing: no false failure, no election after the start, a snapshot
 // catches boards in channels and termination is detected with 92.

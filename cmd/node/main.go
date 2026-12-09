@@ -8,6 +8,12 @@
 // commas; the node reconnects to another one when its broker fails.
 // AMQP_QUEUE_TYPE is quorum (default) or classic.
 //
+// -heartbeat, -failure-timeout and -election-timeout (default 1s, 6s,
+// 3s; or HEARTBEAT_INTERVAL, FAILURE_TIMEOUT, ELECTION_TIMEOUT) must be
+// the same on every node. They limit the message delays: send + recv +
+// jitter < min(election/2, (failure - heartbeat)/2), 1.5 s by default.
+// For delays of 2 s use e.g. -failure-timeout 10s -election-timeout 6s.
+//
 // Instead of -neighbors, -topology topologies/ring5.json takes the
 // neighbors of -id from a topology file. -join 10.0.0.6:8081 starts a
 // node without neighbors that joins a running system through that node;
@@ -51,6 +57,11 @@ func main() {
 // run does the real work of main. It returns an error instead of
 // exiting, so that all deferred Close calls run.
 func run() error {
+	envTiming, err := timingFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+
 	id := flag.String("id", "", "node ID (required)")
 	neighborsFlag := flag.String("neighbors", "", "comma-separated neighbor IDs, e.g. B,C")
 	topoFile := flag.String("topology", "", "topology JSON file; neighbors of -id are taken from it")
@@ -61,7 +72,14 @@ func run() error {
 	recvDelay := flag.Duration("recv-delay", 0, "delay before each received message is handled")
 	jitter := flag.Duration("jitter", 0, "random extra delay up to this value, added to both")
 	compute := flag.Int("compute", 0, "start computing n-queens for this board size on this node")
+	heartbeat := flag.Duration("heartbeat", envTiming.Heartbeat,
+		"heartbeat interval, the same on every node (env "+envHeartbeat+")")
+	failureTimeout := flag.Duration("failure-timeout", envTiming.FailureTimeout,
+		"silence after which a node is dead, the same on every node (env "+envFailureTimeout+")")
+	electionTimeout := flag.Duration("election-timeout", envTiming.ElectionTimeout,
+		"wait for OK and COORDINATOR in an election, the same on every node (env "+envElectionTimeout+")")
 	flag.Parse()
+	timing := node.Timing{Heartbeat: *heartbeat, FailureTimeout: *failureTimeout, ElectionTimeout: *electionTimeout}
 
 	if *id == "" {
 		return errors.New("-id is required")
@@ -69,7 +87,10 @@ func run() error {
 	if *sendDelay < 0 || *recvDelay < 0 || *jitter < 0 {
 		return errors.New("-send-delay, -recv-delay and -jitter must not be negative")
 	}
-	if err := node.CheckDelays(*sendDelay, *recvDelay, *jitter); err != nil {
+	if err := timing.Validate(); err != nil {
+		return fmt.Errorf("-heartbeat, -failure-timeout, -election-timeout: %w", err)
+	}
+	if err := timing.CheckDelays(*sendDelay, *recvDelay, *jitter); err != nil {
 		return fmt.Errorf("-send-delay, -recv-delay, -jitter: %w", err)
 	}
 	if *joinVia != "" && (*topoFile != "" || *neighborsFlag != "") {
@@ -126,6 +147,9 @@ func run() error {
 	defer stop()
 
 	n := node.New(*id, neighbors, tr, log)
+	if err := n.SetTiming(timing); err != nil {
+		return err // cannot happen: validated above
+	}
 	tr.SetClock(n.Clock)
 	rabbit.SetClock(n.Clock)
 	if graph != nil {

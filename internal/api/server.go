@@ -166,7 +166,9 @@ func (s *Server) lastSnapshot(w http.ResponseWriter, r *http.Request) {
 
 // setDelay changes the delays of sending and receiving messages, to
 // create concurrent situations (messages in channels during a snapshot).
-// A missing parameter keeps its current value.
+// A missing parameter keeps its current value. send + recv + jitter must
+// stay under the limit of the node's timing (Timing.CheckDelays: 1.5 s
+// with the default timeouts).
 //
 //	POST /setDelay?send=200ms&recv=100ms&jitter=50ms
 func (s *Server) setDelay(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +190,7 @@ func (s *Server) setDelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := node.CheckDelays(send, recv, jitter); err != nil {
+	if err := s.node.Timing().CheckDelays(send, recv, jitter); err != nil {
 		s.writeErr(w, errBadRequest{err.Error()})
 		return
 	}
