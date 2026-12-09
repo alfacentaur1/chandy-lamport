@@ -730,9 +730,10 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 - With the race detector: `go test -race ./...`. It needs cgo, so a C compiler (gcc).
 - CI runs `gofmt -l cmd internal` (must print nothing), `go vet ./...` and `go test -race -count=3 ./...` (`.gitlab-ci.yml`).
 - One test: `go test -run TestRollback ./internal/node`.
-- No test needs RabbitMQ. They use the in-memory transport (`internal/transport/memory.go`), some with `DelayTransport`.
+- `go test ./...` needs no RabbitMQ: the tests use the in-memory transport (`internal/transport/memory.go`), some with `DelayTransport`. The RabbitMQ integration tests are skipped unless `AMQP_URL` is set.
+- **RabbitMQ integration tests:** `scripts/test_rabbit.sh` (loads `.env` when `AMQP_URL` is not exported; extra arguments go to `go test`, e.g. `scripts/test_rabbit.sh -race`). Needs a running broker (`docker compose up -d`). They create queues `node.itest-*` and delete them at the end.
 - Node tests use heartbeat 10 ms, failure timeout 60 ms, election 40 ms (`internal/node/membership_test.go`) and a step of 1 ms. `TestSlowNode` uses the real timing (1 s, 6 s, 3 s).
-- Packages without tests: `internal/logging`, `internal/collector`, `cmd/*`. `rabbit.go` has no test (it needs a broker); the reconnect, quorum queues and the cluster were not run in this environment.
+- Packages without tests: `internal/logging`, `internal/collector`, `cmd/collector`, `cmd/gentopo`, `cmd/lclog`. `rabbit.go` is covered only by the integration tests, which were written without a broker at hand and have not run yet.
 
 **Test files**
 
@@ -776,6 +777,7 @@ Other packages:
 - `internal/queens/queens_test.go`: Valid, Children (copies, no shared memory), CountSolutions (also from a partial board).
 - `internal/topology/topology_test.go`: generators, tree shape, Validate errors, Load.
 - `internal/transport/delay_test.go`: FIFO, Send does not block, delay applied, change at runtime, Close does not hang, delays do not limit throughput, StopConsuming / Purge / Consume again.
+- `internal/transport/rabbit_integration_test.go` (with `AMQP_URL`): send/receive in order with every field; publisher confirms (the queue holds every message as soon as `Send` returned); StopConsuming returns unacknowledged messages to the queue and leaves new ones there, Purge empties it, Consume resumes; a dead first broker in the list is skipped; after a broken connection the transport reconnects to the next broker of the list and flushes the outgoing buffer in order; unacknowledged messages come again after a break, in order. `internal/node/rabbit_integration_test.go`: a message delivered twice (same `inc`, `seq`) is handled once. A broken connection is simulated by closing it from the client side.
 - `internal/transport/memory_test.go`: FIFO with random delays, Close, Purge (also a message already on the way), Disconnect / Reconnect (messages to and from the cut node wait).
 
 ## 10. Running on 3 machines
