@@ -54,7 +54,8 @@ sleep "$((FREEZE > 6 ? FREEZE - 6 : 0))"
 
 step "let $VICTIM go on with its old state"
 kill -CONT "$PID"
-wait_log "$VICTIM fenced" "msg=FENCED"
+# FENCED on the victim itself; the leader's FENCED_SENT does not match.
+wait_log "$VICTIM fenced" "msg=FENCED .*node=$(re "$VICTIM")( |\$)"
 show_logs "msg=(FENCED_SENT|TRANSPORT_(DOWN|UP)|RABBITMQ_(DIS)?CONNECTED|QUEUE_PURGED)"
 wait_log "$VICTIM joined again" "msg=NODE_JOINED.*node=$(re "$VICTIM")"
 
