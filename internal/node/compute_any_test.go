@@ -143,8 +143,13 @@ func TestComputeWithoutLeader(t *testing.T) {
 // leader it restarts the computation, which ends with 92.
 func TestComputeLeaderDiesBeforeSnapshot(t *testing.T) {
 	mem := transport.NewMemory(0)
-	// 10 ms steps: N=8 lasts several seconds on four working nodes.
-	c := startClusterWith(t, topology.Ring(nodeIDs(5)), mem, mem, testTiming, nil, 10*time.Millisecond)
+	// 10 ms steps: N=8 lasts several seconds on four working nodes. The
+	// test expects n1 to take over; with the 60 ms failure timeout of
+	// testTiming a starved n1 (-race, the whole suite in parallel) was
+	// sometimes declared dead by the others meanwhile, and n2 led. Four
+	// times longer timeouts leave room for that and cost under a second.
+	slower := timing{4 * testHeartbeat, 4 * testTimeout, 4 * testElection}
+	c := startClusterWith(t, topology.Ring(nodeIDs(5)), mem, mem, slower, nil, 10*time.Millisecond)
 	c.waitRepaired(t, "start")
 	c.tr.mu.Lock()
 	c.tr.drop = func(_ string, m transport.Msg) bool {

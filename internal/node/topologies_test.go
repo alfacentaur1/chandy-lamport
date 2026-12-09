@@ -34,6 +34,7 @@ type countingTransport struct {
 	drop         func(to string, m transport.Msg) bool // if set and true, m is not sent
 	sentBy       map[string]int                        // node -> messages it sent
 	routes       map[string]transport.Transport        // node -> its own transport (e.g. delayed); set before start
+	boardsSentAt map[string]time.Time                  // node -> when it last sent a TASK with boards
 }
 
 func newCountingTransport(tr transport.Transport) *countingTransport {
@@ -50,6 +51,7 @@ func newCountingTransport(tr transport.Transport) *countingTransport {
 		requestTimes: make(map[string][]time.Time),
 		sentBy:       make(map[string]int),
 		routes:       make(map[string]transport.Transport),
+		boardsSentAt: make(map[string]time.Time),
 	}
 }
 
@@ -122,6 +124,9 @@ func (c *countingTransport) Send(to string, m transport.Msg) error {
 	case transport.TypeTask:
 		c.boardsTo[to] += len(m.Boards)
 		c.tasksTo[to]++
+		if len(m.Boards) > 0 {
+			c.boardsSentAt[m.From] = time.Now()
+		}
 	}
 	inner, ok := c.routes[m.From]
 	c.mu.Unlock()
@@ -129,6 +134,15 @@ func (c *countingTransport) Send(to string, m transport.Msg) error {
 		return inner.Send(to, m)
 	}
 	return c.Transport.Send(to, m)
+}
+
+// lastBoardsFrom returns when node id last sent a TASK with boards
+// (zero if never). It is the time the node handed it to its transport,
+// before any delay.
+func (c *countingTransport) lastBoardsFrom(id string) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.boardsSentAt[id]
 }
 
 func (c *countingTransport) marksOf(id int) int {

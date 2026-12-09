@@ -228,8 +228,25 @@ func runSlowNode(t *testing.T, g topology.Graph, slow string, send, recv, jitter
 	if _, err := c.nodes[slow].StartCompute(8); err != nil {
 		t.Fatal(err)
 	}
+	// A snapshot catches boards in a channel only if a TASK of the slow
+	// node is on the way when it runs. Waiting for luck made the test
+	// flaky: with 10 ms steps the computation lasts a few seconds, so
+	// only two or three snapshots fit in, and under -race sometimes none
+	// caught one. So each snapshot starts right after the slow node has
+	// sent a TASK with boards: that TASK is still delayed (at least
+	// window more), while n2's MARK reaches the slow node's neighbors
+	// within milliseconds; they record the channel from the slow node,
+	// and its own MARK comes only after the TASK (FIFO).
+	window := send / 3
 	withChannels := 0
 	for withChannels == 0 {
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Since(c.tr.lastBoardsFrom(slow)) > window && len(c.events.find("TERMINATION_DETECTED")) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s sent no TASK with boards for 20 s", slow)
+			}
+			time.Sleep(time.Millisecond)
+		}
 		id := startNext(t, c.nodes["n2"])
 		results, err := collector.Collect(c.inbox, id, 20*time.Second)
 		if err != nil {
