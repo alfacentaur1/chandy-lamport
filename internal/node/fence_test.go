@@ -133,3 +133,42 @@ func TestDuplicateDropped(t *testing.T) {
 		t.Errorf("%d boards, want 3", got)
 	}
 }
+
+// A leader that is cut off without noticing it (all its messages are
+// lost, its transport stays connected: e.g. a starved process) declares
+// every member dead and stays alone; the others elect a new leader and
+// declare it dead. When the messages flow again, the lone leader must
+// find the others: it announces itself to the nodes it declared dead,
+// the new leader fences it, and it joins again.
+func TestLoneLeaderRejoins(t *testing.T) {
+	c := startCluster(t, topology.Ring(nodeIDs(5)))
+	c.waitRepaired(t, "start")
+	c.stop("n0")
+	c.leader = "n1"
+	c.waitRepaired(t, "n1 leader after n0")
+
+	c.tr.mu.Lock()
+	c.tr.drop = func(to string, m transport.Msg) bool { return to == "n1" || m.From == "n1" }
+	c.tr.mu.Unlock()
+	waitFor(t, "n1 alone, the others with a new leader", func() bool {
+		st, err := c.nodes["n1"].Status()
+		if err != nil || len(st.Members) != 1 || !st.IsLeader {
+			return false
+		}
+		st2, err := c.nodes["n2"].Status()
+		return err == nil && st2.IsLeader && len(st2.Members) == 3
+	}, c)
+	c.tr.mu.Lock()
+	c.tr.drop = nil
+	c.tr.mu.Unlock()
+
+	c.leader = "n2"
+	c.waitRepaired(t, "n1 back in n2's system")
+	fenced := false
+	for _, e := range c.events.find("FENCED") {
+		fenced = fenced || e.node == "n1"
+	}
+	if !fenced {
+		t.Error("n1 was not fenced")
+	}
+}

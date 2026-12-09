@@ -131,8 +131,9 @@ func (n *Node) heartbeatTick() {
 	n.terminationTick(now)
 
 	if len(n.mem.members) == 1 {
-		return // alone: leader of itself, nobody to talk to
-	} // im the only node
+		n.probeDead(now) // alone: maybe the others went on without us
+		return
+	}
 	if n.isLeader() { // im leader, check others
 		n.checkMembers()
 		return

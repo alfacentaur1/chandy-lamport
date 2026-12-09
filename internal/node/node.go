@@ -79,6 +79,7 @@ type Node struct {
 	netUp      bool                 // the transport is connected
 	netDownAt  time.Time            // when the connection was lost
 	fencedSent map[string]time.Time // leader: when FENCED last went to a node
+	nextProbe  time.Time            // lone leader: when to announce itself to the dead nodes again
 }
 
 // New creates a node with the given ID and neighbors. It does not
@@ -261,7 +262,9 @@ func (n *Node) handle(m transport.Msg) {
 // dispatch calls the handler for m. Computation and snapshot messages
 // are handled only in their own computation (computeCurrent) and epoch
 // (epochCurrent). Messages from a node this node knows to be dead are
-// dropped (the leader tells it with FENCED), except JOIN: it comes back.
+// dropped (the leader tells it with FENCED), except JOIN (it comes back)
+// and FENCED (a lone leader that declared everyone dead must still hear
+// that the others declared it dead, probeDead).
 func (n *Node) dispatch(m transport.Msg) {
 	if n.joining != nil && m.Type != transport.TypeJoinRedirect && m.Type != transport.TypeJoinAck {
 		n.holdWhileJoining(m)
@@ -271,7 +274,7 @@ func (n *Node) dispatch(m transport.Msg) {
 		n.dispatchLeaving(m)
 		return
 	}
-	if n.mem.down[m.From] && m.Type != transport.TypeJoin {
+	if n.mem.down[m.From] && m.Type != transport.TypeJoin && m.Type != transport.TypeFenced {
 		n.fromDeadNode(m)
 		return
 	}

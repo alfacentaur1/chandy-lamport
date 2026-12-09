@@ -127,7 +127,8 @@ func (n *Node) clearState() {
 	n.mem.members = map[string]bool{n.ID: true}
 	n.mem.graph = map[string][]string{n.ID: nil}
 	n.mem.order = []string{n.ID}
-	n.startMembership() // no leader, empty lastSeen and down
+	n.deadInc = make(map[string]int64) // what it knew of dead incarnations is gone too
+	n.startMembership()                // no leader, empty lastSeen and down
 }
 
 // dropKilled reports whether m must be dropped because the node is killed.

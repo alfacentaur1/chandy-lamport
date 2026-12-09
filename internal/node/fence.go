@@ -61,7 +61,7 @@ func (n *Node) firstDelivery(m transport.Msg) bool {
 	if m.Inc == 0 {
 		return true
 	}
-	if m.Inc <= n.deadInc[m.From] {
+	if m.Inc <= n.deadInc[m.From] && m.Type != transport.TypeFenced {
 		if n.mem.down[m.From] && m.Type != transport.TypeJoin {
 			n.fromDeadNode(m) // still dead: the leader fences it
 		} else {
@@ -159,12 +159,38 @@ func (n *Node) fromDeadNode(m transport.Msg) {
 	if !n.isLeader() {
 		return
 	}
+	if len(n.mem.members) == 1 && n.before(m.From, n.ID) {
+		// Two lone leaders that declared each other dead (probeDead):
+		// only the one first in the order fences the other; fencing
+		// each other, both would wait to join through a joining node.
+		return
+	}
 	if last, ok := n.fencedSent[m.From]; ok && time.Since(last) < n.mem.heartbeatInterval {
 		return
 	}
 	n.fencedSent[m.From] = time.Now()
 	n.send(m.From, transport.Msg{Type: transport.TypeFenced})
 	n.log.Warn("FENCED_SENT", "lc", n.clock.Now(), "to", m.From)
+}
+
+// probeDead runs on a leader that is alone but declared other nodes
+// dead: it may be the one that was cut off (e.g. a starved process whose
+// transport stayed connected), while the others went on with a new
+// leader. Nobody talks to it then: it sends nothing alone, and the
+// others drop its messages. So once per failure timeout it announces
+// itself (COORDINATOR) to the nodes it declared dead; a leader among
+// them fences it, and it joins again. Nodes that are really dead lose
+// nothing. Called on every heartbeat tick.
+func (n *Node) probeDead(now time.Time) {
+	if !n.isLeader() || len(n.mem.down) == 0 || now.Before(n.nextProbe) {
+		return
+	}
+	n.nextProbe = now.Add(n.mem.failureTimeout)
+	dead := sortedKeys(n.mem.down)
+	for _, id := range dead {
+		n.send(id, transport.Msg{Type: transport.TypeCoordinator})
+	}
+	n.log.Info("LONE_LEADER_PROBE", "lc", n.clock.Now(), "to", dead)
 }
 
 // onFenced restarts the node: the leader declared it dead.
