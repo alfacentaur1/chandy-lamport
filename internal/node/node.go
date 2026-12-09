@@ -130,7 +130,7 @@ func (n *Node) Run(ctx context.Context) error {
 		// what waits in its queue was sent to the previous incarnation.
 		n.purgeQueue()
 	}
-	msgs, err := n.tr.Consume(n.ID) // rabbitmq sub
+	msgs, err := n.tr.Consume(n.ID) // RabbitMQ sub
 	if err != nil {
 		return err
 	}
@@ -270,7 +270,7 @@ func (n *Node) dispatch(m transport.Msg) {
 		n.fromDeadNode(m)
 		return
 	}
-
+	// Switch for incoming messages.
 	switch m.Type {
 	case transport.TypeComputeStart:
 		n.onComputeStart(m)
