@@ -15,9 +15,6 @@ import (
 // the graph is split by a failure. Timeouts are checked on the
 // heartbeat tick (electionTick), so everything runs in the event loop.
 
-// rozeslu vsem mensim election, jestli neposlou ok po 3 vt alespon jeden, jsem nejmensi
-//prijde ok a do 3s neprijde coordinator zprava - reelect
-
 // election is the node's state of a running election.
 type election struct {
 	electing            bool      // ELECTION sent, waiting for OK
