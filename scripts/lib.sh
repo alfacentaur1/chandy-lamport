@@ -156,4 +156,4 @@ show_logs() { new_logs "$1" | sed 's/^/      /'; }
 log_count() { new_logs "$1" | wc -l; }
 
 # re ID prints ID escaped for grep -E (IDs contain dots).
-re() { printf '%s' "$1" | sed 's/[.[\*^$()+?{}|]/\&/g'; }
+re() { printf '%s' "$1" | sed 's/[.[\*^$()+?{}|]/\\&/g'; }
