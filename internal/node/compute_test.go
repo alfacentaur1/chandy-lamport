@@ -66,8 +66,8 @@ func TestDistributedCompute(t *testing.T) {
 		}
 	}()
 
-	// A has the smallest ID, so it is the leader from the start, and
-	// only the leader starts a computation.
+	// Any node can start the computation; the test starts it on A, the
+	// leader from the start (smallest ID), which then holds all boards.
 	var leader *Node
 	for _, n := range nodes {
 		if n.ID == "A" {

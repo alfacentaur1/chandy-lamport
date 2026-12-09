@@ -140,9 +140,9 @@ func TestSlowNode(t *testing.T) {
 }
 
 // runSlowNode runs g with the real timing, where node slow sends and
-// receives through a DelayTransport with the given delays. The slow
-// node is the leader n0 (only the leader starts a computation), so at
-// first all boards come from it, delayed. The snapshots start on the
+// receives through a DelayTransport with the given delays. The
+// computation starts on the slow node (any node can start one; here it
+// is the leader n0), so at first all boards come from it, delayed. The snapshots start on the
 // fast node n2: a neighbor of n0 gets its first MARK from another
 // neighbor and records the channel from n0 until n0's delayed MARK
 // comes, catching the delayed TASKs. (Started on n0, its MARK would come

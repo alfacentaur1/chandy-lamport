@@ -242,9 +242,12 @@ func (s *Server) kill(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"killed": true})
 }
 
-// revive brings a killed node back: it clears its state and joins the
-// system again through via, or without via through the last leader it
-// knew, else its first former neighbor. It does not wait for the join.
+// revive brings a killed node back like a restarted process: it purges
+// its queue (the messages there were for the old incarnation), consumes
+// again, starts a new incarnation (new Msg.Inc, numbers from 1), clears
+// its state and joins the system again through via, or without via
+// through the last leader it knew, else its first former neighbor. It
+// does not wait for the join.
 //
 //	POST /revive
 //	POST /revive?via=10.0.0.5:8081
