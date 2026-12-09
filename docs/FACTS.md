@@ -13,12 +13,14 @@ Everything here is taken from the code and scripts on branch `feature/rollback`.
 - Three brokers `rabbit1`, `rabbit2`, `rabbit3`, image `rabbitmq:4.1-management`, one cluster (`docker-compose.yml`).
 - Ports on the host: AMQP `5672`, `5673`, `5674`; management UI `15672`, `15673`, `15674`.
 - Cluster formation: `classic_config` with the three node names, `cluster_partition_handling = pause_minority` (the minority side of a network partition stops) (`deploy/rabbitmq/rabbitmq.conf`, mounted as `conf.d/20-cluster.conf`).
-- The shared Erlang cookie is written by `deploy/rabbitmq/entrypoint.sh` from `RABBITMQ_CLUSTER_COOKIE` (default `chandy-lamport-cluster-cookie`; set your own in `.env`), then the image's entrypoint runs.
+- `deploy/rabbitmq/entrypoint.sh` (bash) writes the shared Erlang cookie from `RABBITMQ_CLUSTER_COOKIE` (default `chandy-lamport-cluster-cookie` here; set your own in `.env`), then the image's entrypoint runs. On a broker's first start (empty data directory) a broker other than the seed (`RABBIT_SEED`, default `rabbit1`) first waits until the seed answers on port 5672 (at most `RABBIT_SEED_WAIT` = 1800 s, then it exits and is restarted), so the brokers can be started in any order without forming separate clusters; an initialized broker never waits.
+- `rabbitmq.conf` also sets `cluster_formation.discovery_retry_limit = 60` × `discovery_retry_interval = 2000` ms, and continuous membership reconciliation of quorum queues to 3 members.
+- On three machines (one broker each): `deploy/rabbitmq/compose-node.yml` and `docs/DEPLOY.md`.
 - User setup: `env_file: .env` (optional) with `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`.
 - A named volume per broker (`rabbit1-data` …), a healthcheck (`rabbitmq-diagnostics check_port_connectivity`), `restart: unless-stopped`.
 - Start: `docker compose up -d --remove-orphans` (removes the old single `rabbitmq` service). Fail one broker: `docker compose stop rabbit1`; back: `docker compose start rabbit1`. Delete the queues: `docker compose down -v`.
 - Queues declared by an older version (classic, not durable) have other arguments; declaring them again fails with `PRECONDITION_FAILED`. Delete them first (`docker compose down -v`, or in the management UI).
-- The cluster was written for this branch but not run in this environment (no Docker daemon); `docker compose config` validates it.
+- The cluster was written for this branch but not run in this environment (no Docker daemon); `docker compose config` validates both compose files, and the seed wait of `entrypoint.sh` was tested with stubs.
 
 **`.env` variable names** (values are not copied here)
 - `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS`, `AMQP_URL`; optional `RABBITMQ_CLUSTER_COOKIE`, `AMQP_QUEUE_TYPE`.
@@ -775,7 +777,7 @@ Other packages:
 
 **RabbitMQ**
 - Hosts and credentials come only from `AMQP_URL` on every machine. The same list can be used everywhere: all brokers of the cluster, e.g. `amqp://u:p@<host>:5672/,amqp://u:p@<host>:5673/,amqp://u:p@<host>:5674/`.
-- `docker-compose.yml` runs the three brokers on one host (ports 5672–5674, UI 15672–15674). For brokers on separate machines, each needs the same cookie, the `rabbitmq.conf` with the three node names resolvable between them, and ports 4369 and 25672 open between the brokers (not in this repository).
+- `docker-compose.yml` runs the three brokers on one host (ports 5672–5674, UI 15672–15674). One broker per machine: `deploy/rabbitmq/compose-node.yml` with `RABBIT_NAME` and `RABBIT1_IP`–`RABBIT3_IP` in `.env` (`extra_hosts`), ports 5672, 15672, 4369, 25672; step by step in `docs/DEPLOY.md`, with the topology `deploy/topology-3vm.json` (leader and successor on different machines) and a machine-failure demo.
 - The user comes from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` in that machine's `.env`.
 
 **Topology files**

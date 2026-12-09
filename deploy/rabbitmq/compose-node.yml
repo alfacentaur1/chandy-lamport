@@ -1,0 +1,54 @@
+# One broker of the RabbitMQ cluster on three machines, one broker per
+# machine (docs/DEPLOY.md). docker-compose.yml in the repository root
+# runs all three on one machine, for development.
+#
+# Run on every machine, from the repository root, with that machine's .env:
+#
+#   docker compose -f deploy/rabbitmq/compose-node.yml --env-file .env up -d
+#
+# .env (see docs/DEPLOY.md):
+#   RABBIT_NAME              rabbit1, rabbit2 or rabbit3 - different on every machine
+#   RABBIT1_IP .. RABBIT3_IP addresses of the three machines - the same everywhere
+#   RABBITMQ_CLUSTER_COOKIE  Erlang cookie - the same everywhere
+#   RABBITMQ_DEFAULT_USER / RABBITMQ_DEFAULT_PASS - the same everywhere
+#   RABBIT_SEED              optional, default rabbit1 (entrypoint.sh)
+#
+# The brokers find each other as rabbit@rabbit1..3 (rabbitmq.conf); the
+# names resolve to the machines through extra_hosts. Erlang distribution
+# needs 4369 (epmd) and 25672 (inter-broker) between the machines, the
+# nodes need 5672, the management UI is on 15672.
+
+name: chandy-rabbit
+
+services:
+  rabbit:
+    image: rabbitmq:4.1-management
+    hostname: ${RABBIT_NAME:?set RABBIT_NAME to rabbit1, rabbit2 or rabbit3 in .env}
+    environment:
+      RABBITMQ_CLUSTER_COOKIE: ${RABBITMQ_CLUSTER_COOKIE:?set RABBITMQ_CLUSTER_COOKIE in .env, the same on every machine}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in .env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in .env}
+      RABBIT_SEED: ${RABBIT_SEED:-rabbit1}
+    entrypoint: ["/bin/bash", "/etc/rabbitmq/entrypoint.sh"]
+    extra_hosts:
+      - "rabbit1:${RABBIT1_IP:?set RABBIT1_IP in .env}"
+      - "rabbit2:${RABBIT2_IP:?set RABBIT2_IP in .env}"
+      - "rabbit3:${RABBIT3_IP:?set RABBIT3_IP in .env}"
+    ports:
+      - "5672:5672"   # AMQP: the nodes
+      - "15672:15672" # management UI
+      - "4369:4369"   # epmd: Erlang port mapper, between the brokers
+      - "25672:25672" # Erlang distribution: between the brokers (and CLI tools)
+    volumes:
+      - rabbit-data:/var/lib/rabbitmq
+      - ./rabbitmq.conf:/etc/rabbitmq/conf.d/20-cluster.conf:ro
+      - ./entrypoint.sh:/etc/rabbitmq/entrypoint.sh:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+volumes:
+  rabbit-data:

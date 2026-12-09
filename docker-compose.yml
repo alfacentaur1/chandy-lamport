@@ -1,4 +1,6 @@
-# RabbitMQ cluster of three brokers for high availability.
+# RabbitMQ cluster of three brokers for high availability, all on this
+# machine: the setup for local development. For one broker on each of
+# three machines see deploy/rabbitmq/compose-node.yml and docs/DEPLOY.md.
 #
 # The node queues are quorum queues (AMQP_QUEUE_TYPE, default quorum):
 # replicated on all three brokers with Raft, they keep working and lose
@@ -24,7 +26,7 @@ x-rabbit: &rabbit
       required: false
   environment:
     RABBITMQ_CLUSTER_COOKIE: ${RABBITMQ_CLUSTER_COOKIE:-chandy-lamport-cluster-cookie}
-  entrypoint: ["/bin/sh", "/etc/rabbitmq/entrypoint.sh"]
+  entrypoint: ["/bin/bash", "/etc/rabbitmq/entrypoint.sh"]
   restart: unless-stopped
   healthcheck:
     test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
