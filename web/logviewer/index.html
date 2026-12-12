@@ -485,7 +485,9 @@ function draw(){
     c.beginPath();c.arc(x1,ya,on?3:2,0,7);c.fill();
     // Long in Lamport time but quick in reality (the sender's clock stood still: a killed, revived or new process):
     // write the real delay on it, so it does not look like a message that waited.
-    if(S.mode==='lc'&&m.re&&m.se.t&&m.re.t&&x2-x1>90&&m.re.lc-m.se.lc>20&&m.re.t-m.se.t<1000&&!dim){const t=`${m.re.t-m.se.t} ms`;
+    const ho=(m.fe?.msg??m.se.msg)==='WORK_HANDED_OVER'?`hand-over ${m.fe?.f.boards??m.se.f.boards??'?'} boards`:'';
+    if(ho&&!dim){c.font=`500 11px ${F}`;const tw=c.measureText(ho).width,mx=(x1+x2)/2,my=(ya+y2)/2;c.globalAlpha=1;c.fillStyle=k.bg;c.fillRect(mx-tw/2-3,my-8,tw+6,14);c.fillStyle=cc[m.cat];c.textAlign='center';c.fillText(ho,mx,my+3)}
+    else if(S.mode==='lc'&&m.re&&m.se.t&&m.re.t&&x2-x1>90&&m.re.lc-m.se.lc>20&&m.re.t-m.se.t<1000&&!dim){const t=`${m.re.t-m.se.t} ms`;
       c.font=`500 11px ${F}`;const tw=c.measureText(t).width,mx=(x1+x2)/2,my=(ya+y2)/2;c.globalAlpha=1;c.fillStyle=k.bg;c.fillRect(mx-tw/2-3,my-8,tw+6,14);c.fillStyle=on?k.ink:cc[m.cat];c.textAlign='center';c.fillText(t,mx,my+3)}
     c.globalAlpha=1;hits.push({kind:'msg',m,x1,y1:ya,x2,y2})}
   /* markers */

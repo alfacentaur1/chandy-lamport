@@ -120,7 +120,11 @@ func (n *Node) sendLeave() {
 		to = n.mem.leader
 	}
 	if to != "" {
+		// To the heir, after the TASK with the boards: both wait in the heir's
+		// queue in this order, so it has the boards before it learns of the
+		// leave. A heir that is not the leader passes LEAVE on.
 		n.send(to, transport.Msg{Type: transport.TypeLeave, Node: n.ID})
+		n.log.Info("LEAVE_SENT", "lc", n.clock.Now(), "to", to, "leader", n.mem.leader)
 	}
 	n.leaveSent = true
 	n.leaveRetry = time.Now().Add(n.mem.failureTimeout)
@@ -177,6 +181,7 @@ func (n *Node) onLeave(m transport.Msg) {
 	if !n.isLeader() {
 		if n.mem.leader != "" {
 			n.send(n.mem.leader, transport.Msg{Type: transport.TypeLeave, Node: m.Node})
+			n.log.Info("LEAVE_FORWARDED", "lc", n.clock.Now(), "node", m.Node, "to", n.mem.leader)
 		} // during an election the leaving node sends LEAVE again later
 		return
 	}

@@ -352,8 +352,8 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
    - **Leader:** it sends `NODE_LEFT{Node: itself}` to all members, logs `NODE_LEFT … leader=true`, and ends after `failureTimeout`. It sends no LEAVE.
    - **WORK_REQUEST still unanswered:** LEAVE goes out after the answer arrives (`leave.go`) or after `failureTimeout`.
    - **Otherwise:** it sends LEAVE at once.
-5. `LEAVE{Node: X}` goes to the heir, or to the leader if there is no heir (`leave.go`). It is resent every `failureTimeout` until LEAVE_ACK (`leave.go`).
-6. The heir forwards LEAVE to the leader. During an election it drops it, and the leaving node sends it again later (`leave.go`).
+5. `LEAVE{Node: X}` goes to the heir, or to the leader if there is no heir, and is logged `LEAVE_SENT` (`leave.go`). It goes after the TASK with the boards, so both wait in the heir's queue in this order: the heir has the boards before it learns of the leave. It is resent every `failureTimeout` until LEAVE_ACK (`leave.go`).
+6. The heir forwards LEAVE to the leader (`LEAVE_FORWARDED`). During an election it drops it, and the leaving node sends it again later (`leave.go`).
 7. The leader (`leave.go`):
    - calls `removeMember(X, failed=false)`;
    - sends `NODE_LEFT{Node: X}` to all other members;
