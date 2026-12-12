@@ -36,7 +36,7 @@ const (
 
 	// Join and leave, sent directly to node IDs.
 	TypeJoin         MsgType = "JOIN"          // new node -> via or leader, Node is via
-	TypeJoinRedirect MsgType = "JOIN_REDIRECT" // via -> new node, Node is the leader ("" = election, retry later)
+	TypeJoinRedirect MsgType = "JOIN_REDIRECT" // via -> new node, Node is the leader ("" = election, retry later); with Joining: via joins itself
 	TypeJoinAck      MsgType = "JOIN_ACK"      // leader -> new node: members, order, graph, epoch, neighbors, N
 	TypeConnect      MsgType = "CONNECT"       // leader -> new neighbor, Node is the new node
 	TypeLeave        MsgType = "LEAVE"         // leaving node -> heir -> leader, Node is the leaving node
@@ -65,7 +65,7 @@ type Msg struct {
 	Snapshot   *SnapshotResult     `json:"snapshot,omitempty"`   // SNAPSHOT_RESULT, ROLLBACK: the receiver's saved part
 	Members    []string            `json:"members,omitempty"`    // HEARTBEAT_ACK, JOIN_ACK, SNAPSHOT_RESULT, ROLLBACK: live nodes; KEEPER_SYNC: the keepers
 	Order      []string            `json:"order,omitempty"`      // HEARTBEAT_ACK, JOIN_ACK: succession order (who becomes leader after whom)
-	Node       string              `json:"node,omitempty"`       // NODE_DOWN, NODE_LEFT, CONNECT, LEAVE: that node; JOIN: via; JOIN_REDIRECT: the leader
+	Node       string              `json:"node,omitempty"`       // NODE_DOWN, NODE_LEFT, CONNECT, LEAVE: that node; JOIN: via; JOIN_REDIRECT: the leader (with Joining: the node the sender joins through)
 	Down       []string            `json:"down,omitempty"`       // HEARTBEAT_ACK: nodes the leader declared dead
 	DeadInc    int64               `json:"deadInc,omitempty"`    // NODE_DOWN: the incarnation of Node that died; its messages are dropped from now on
 	Graph      map[string][]string `json:"graph,omitempty"`      // HEARTBEAT_ACK, JOIN_ACK: leader's copy of the graph
@@ -73,6 +73,7 @@ type Msg struct {
 	Pending    int                 `json:"pending,omitempty"`    // HEARTBEAT: boards waiting at the sender
 	Processed  int                 `json:"processed,omitempty"`  // HEARTBEAT: boards the sender has processed
 	Terminated bool                `json:"terminated,omitempty"` // HEARTBEAT_ACK: the leader detected termination
+	Joining    bool                `json:"joining,omitempty"`    // JOIN_REDIRECT: the sender is joining itself; Members: the nodes it may join through
 
 	Parts map[string]SnapshotResult `json:"parts,omitempty"` // KEEPER_SYNC: every node's part of the snapshot
 }

@@ -207,3 +207,39 @@ func TestTotalSplitHeals(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// The deadlock seen after a total split on three VMs: every node is
+// fenced at once and joins through another node that is joining too
+// (n0 through n1, n1 through n2, n2 through n0). A joining node answers
+// JOIN with JOIN_REDIRECT "joining"; once all candidates answered so, the
+// smallest ID among them stops joining and becomes the leader, and the
+// others join it. The system is one again, led by n0.
+func TestJoinDeadlockResolved(t *testing.T) {
+	c := startCluster(t, topology.Ring(nodeIDs(3)))
+	c.waitRepaired(t, "start")
+
+	// All three restart while no message gets through, as when they were
+	// fenced during one outage; none of them is a member of a system then.
+	c.tr.mu.Lock()
+	c.tr.drop = func(string, transport.Msg) bool { return true }
+	c.tr.mu.Unlock()
+	via := map[string]string{"n0": "n1", "n1": "n2", "n2": "n0"}
+	for id, v := range via {
+		c.nodes[id].Do(func() { c.nodes[id].restart(v, "test: all fenced") })
+	}
+	c.tr.mu.Lock()
+	c.tr.drop = nil
+	c.tr.mu.Unlock()
+
+	c.leader = "n0"
+	deadline := time.Now().Add(10 * time.Second)
+	for c.repaired() != nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("still deadlocked: %v; state:\n%s", c.repaired(), c.describe())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(c.events.find("JOIN_DEADLOCK_RESOLVED")) == 0 {
+		t.Error("no JOIN_DEADLOCK_RESOLVED logged")
+	}
+}

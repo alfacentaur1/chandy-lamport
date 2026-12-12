@@ -209,11 +209,13 @@ func (n *Node) restart(via, reason string) {
 	if via == "" || via == n.ID {
 		via = n.reviveVia()
 	}
+	former := append(n.memberList(), n.neighborList()...) // where else it may join (resolveJoin)
 	n.newIncarnation()
 	n.log.Warn("FENCED", "lc", n.clock.Tick(), "reason", reason, "via", via, "inc", n.inc)
 	n.purgeQueue()
 	n.clearState()
 	if via != "" && via != n.ID {
 		n.startJoin(via)
+		n.addJoinCandidates(former...)
 	}
 }

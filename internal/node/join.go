@@ -27,7 +27,17 @@ type joinState struct {
 	via      string        // node we join through
 	deadline time.Time     // when to send JOIN to via again
 	done     chan struct{} // closed on JOIN_ACK
+	since    time.Time     // when the join started
+
+	// Deadlock detection (resolveJoin): nodes this node may join through,
+	// those that answered they are joining themselves, and those asked.
+	cands, joiningPeers, asked map[string]bool
 }
+
+// joinGiveUp is how many failure timeouts a joining node waits for the
+// candidates that do not answer before it applies the deadlock rule to
+// the joining ones it heard of (resolveJoin).
+const joinGiveUp = 3
 
 // SetJoin makes the node join the system through via when it starts,
 // instead of running an election. Call it before Run.
@@ -78,7 +88,8 @@ func (n *Node) startJoin(via string) (chan struct{}, error) {
 	if n.leaving {
 		return nil, ErrLeaving
 	}
-	n.joining = &joinState{via: via, done: make(chan struct{})}
+	n.joining = &joinState{via: via, done: make(chan struct{}), since: time.Now(),
+		cands: map[string]bool{via: true}, joiningPeers: map[string]bool{}, asked: map[string]bool{via: true}}
 	n.mem.leader = "" // alone we were our own leader
 	n.sendJoin(via)
 	return n.joining.done, nil
@@ -95,16 +106,109 @@ func (n *Node) sendJoin(to string) {
 // (lost message, dead node, or an election was running).
 func (n *Node) joinTick(now time.Time) {
 	if n.joining != nil && now.After(n.joining.deadline) {
+		if n.resolveJoin(now) {
+			return
+		}
 		n.sendJoin(n.joining.via)
+	}
+}
+
+// addJoinCandidates adds nodes this joining node may join through.
+func (n *Node) addJoinCandidates(ids ...string) {
+	for _, id := range ids {
+		if id != "" && id != n.ID {
+			n.joining.cands[id] = true
+		}
+	}
+}
+
+// onJoiningPeer handles JOIN_REDIRECT from a node that is joining too. It
+// notes the node and the candidates it knows, asks every candidate not
+// asked yet, and applies the deadlock rule (resolveJoin).
+func (n *Node) onJoiningPeer(m transport.Msg) {
+	j := n.joining
+	j.joiningPeers[m.From] = true
+	n.addJoinCandidates(m.Node)
+	n.addJoinCandidates(m.Members...)
+	n.log.Info("JOIN_PEER_JOINING", "lc", n.clock.Now(), "from", m.From, "via", m.Node,
+		"joining", sortedKeys(j.joiningPeers), "candidates", sortedKeys(j.cands))
+	for _, id := range sortedKeys(j.cands) {
+		if !j.asked[id] && !j.joiningPeers[id] {
+			j.asked[id] = true
+			n.send(id, transport.Msg{Type: transport.TypeJoin, Node: j.via})
+		}
+	}
+	n.resolveJoin(time.Now())
+}
+
+// resolveJoin breaks a join deadlock: every node joins through a node
+// that is joining too (after a total split all of them were fenced), and
+// a joining node does not add anyone. Once every candidate answered that
+// it is joining, or after joinGiveUp failure timeouts with at least one
+// such answer, the smallest ID among this node and the joining ones stops
+// joining and becomes the leader of a new system; any other node joins
+// through that smallest one. Every node applies the same rule to what it
+// learned, so they agree. With no joining peer heard of, it keeps trying:
+// silence alone may be a slow or restarting system, not a deadlock.
+// Reports whether it acted.
+func (n *Node) resolveJoin(now time.Time) bool {
+	j := n.joining
+	if j == nil || len(j.joiningPeers) == 0 {
+		return false
+	}
+	all := true
+	for id := range j.cands {
+		all = all && j.joiningPeers[id]
+	}
+	if !all && now.Sub(j.since) < joinGiveUp*n.mem.failureTimeout {
+		return false
+	}
+	smallest := sortedKeys(j.joiningPeers)[0]
+	if n.ID < smallest {
+		n.foundAfterDeadlock()
+		return true
+	}
+	if j.via != smallest {
+		n.log.Info("JOIN_DEADLOCK_WAIT", "lc", n.clock.Now(), "via", smallest, "joining", sortedKeys(j.joiningPeers))
+		j.via = smallest
+		n.sendJoin(smallest)
+		return true
+	}
+	return false
+}
+
+// foundAfterDeadlock ends the join of the smallest joining node: it
+// becomes the leader of a system of its own and tells the joining nodes
+// it heard of to join it now.
+func (n *Node) foundAfterDeadlock() {
+	j := n.joining
+	peers := sortedKeys(j.joiningPeers)
+	n.log.Warn("JOIN_DEADLOCK_RESOLVED", "lc", n.clock.Tick(), "leader", n.ID, "joining", peers)
+	close(j.done)
+	n.joining = nil
+	n.deferred = nil  // from nodes of the old system; the new one starts empty
+	n.startElection() // alone: leader at once
+	for _, id := range peers {
+		n.send(id, transport.Msg{Type: transport.TypeJoinRedirect, Node: n.ID})
 	}
 }
 
 // holdWhileJoining handles messages that come before the JOIN_ACK.
 // Computation and snapshot messages from the new neighbors wait for it,
-// so no WORK_REQUEST stays unanswered; the rest (e.g. old messages for a
-// previous run with the same ID) is dropped.
+// so no WORK_REQUEST stays unanswered. A JOIN is answered: this node is
+// joining itself, through via, and may join through the candidates
+// (resolveJoin). The rest (e.g. old messages for a previous run with the
+// same ID) is dropped.
 func (n *Node) holdWhileJoining(m transport.Msg) {
 	switch m.Type {
+	case transport.TypeJoin:
+		if m.From == n.ID {
+			return
+		}
+		n.addJoinCandidates(m.From) // it joins: when it leads, we join it
+		n.send(m.From, transport.Msg{Type: transport.TypeJoinRedirect, Node: n.joining.via,
+			Joining: true, Members: sortedKeys(n.joining.cands)})
+		n.log.Info("JOIN_ANSWERED_JOINING", "lc", n.clock.Now(), "from", m.From, "via", n.joining.via)
 	case transport.TypeTask, transport.TypeWorkRequest, transport.TypeMark, transport.TypeSnapshotResult:
 		n.deferred = append(n.deferred, m)
 	default:
@@ -210,6 +314,10 @@ func (n *Node) connect(id string) {
 // via again if an election is running.
 func (n *Node) onJoinRedirect(m transport.Msg) {
 	if n.joining == nil {
+		return
+	}
+	if m.Joining {
+		n.onJoiningPeer(m)
 		return
 	}
 	if m.Node == "" || m.Node == n.ID {

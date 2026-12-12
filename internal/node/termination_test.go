@@ -39,6 +39,7 @@ var watched = map[string]bool{
 	"JOIN_SENT":                  true,
 	"KILLED":                     true,
 	"REVIVED":                    true,
+	"JOIN_DEADLOCK_RESOLVED":     true,
 	"KEEPER_SYNC_SENT":           true,
 	"KEEPER_SYNC_RECV":           true,
 	"FENCED":                     true,

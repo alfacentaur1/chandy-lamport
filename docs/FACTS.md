@@ -294,6 +294,8 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 2. A node that is not the leader answers `JOIN_REDIRECT{Node: its leader}` (`join.go`).
    - X sends JOIN to that leader (`join.go`).
    - If the redirect names no leader (an election is running), X waits `elect.timeout` (3 s) and tries again (`join.go`).
+   - A node that is joining itself answers `JOIN_REDIRECT{Joining: true, Node: its via, Members: the nodes it may join through}` (`join.go`, log `JOIN_ANSWERED_JOINING`). X notes it as a joining peer, adds the named nodes to its candidates and sends JOIN to every candidate not asked yet (`JOIN_PEER_JOINING`). A fenced node's candidates are also its former members and neighbors (`fence.go`).
+   - **Join deadlock** (after a total split all nodes are fenced and join through each other): once every candidate answered "joining", or after 3 × `failureTimeout` with at least one such answer, the smallest ID among X and the joining peers stops joining, becomes the leader of a new system and tells the peers to join it (`JOIN_DEADLOCK_RESOLVED`); any other node joins through that smallest one (`JOIN_DEADLOCK_WAIT`). Without any "joining" answer X keeps retrying: silence may be a slow or restarting system (`resolveJoin`, `join.go`).
 3. The leader handles it (`join.go`):
    - If X is still a member (it restarted before its failure was detected), the leader first removes it as failed and broadcasts NODE_DOWN, which leads to a rollback (`join.go`).
    - Aborts a running snapshot (`join.go`).
