@@ -24,3 +24,25 @@ func TestTimingFromEnv(t *testing.T) {
 		t.Error("HEARTBEAT_INTERVAL=1 (no unit) accepted")
 	}
 }
+
+func TestStepFromEnv(t *testing.T) {
+	env := func(v string) func(string) string {
+		return func(k string) string {
+			if k == envStepInterval {
+				return v
+			}
+			return ""
+		}
+	}
+	if d, err := stepFromEnv(env("")); err != nil || d != defaultStepInterval {
+		t.Errorf("unset: %v %v, want %v", d, err, defaultStepInterval)
+	}
+	if d, err := stepFromEnv(env("50ms")); err != nil || d != 50*time.Millisecond {
+		t.Errorf("50ms: %v %v", d, err)
+	}
+	for _, bad := range []string{"0", "-1s", "fast"} {
+		if _, err := stepFromEnv(env(bad)); err == nil {
+			t.Errorf("STEP_INTERVAL=%q accepted", bad)
+		}
+	}
+}

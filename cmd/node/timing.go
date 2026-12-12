@@ -14,7 +14,26 @@ const (
 	envHeartbeat       = "HEARTBEAT_INTERVAL"
 	envFailureTimeout  = "FAILURE_TIMEOUT"
 	envElectionTimeout = "ELECTION_TIMEOUT"
+	envStepInterval    = "STEP_INTERVAL"
 )
+
+// defaultStepInterval is how often a node processes one board, unless
+// -step-interval or STEP_INTERVAL say otherwise.
+const defaultStepInterval = 500 * time.Millisecond
+
+// stepFromEnv returns STEP_INTERVAL, or defaultStepInterval if it is not
+// set. getenv is os.Getenv; tests pass their own.
+func stepFromEnv(getenv func(string) string) (time.Duration, error) {
+	s := getenv(envStepInterval)
+	if s == "" {
+		return defaultStepInterval, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%s=%q: want a positive duration such as 50ms", envStepInterval, s)
+	}
+	return d, nil
+}
 
 // timingFromEnv returns node.DefaultTiming with the values of the
 // environment variables above that are set (Go durations, e.g. 10s).

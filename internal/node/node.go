@@ -147,7 +147,7 @@ func (n *Node) Run(ctx context.Context) error {
 	// The timing must be the same on every node: it is in the log to compare.
 	n.log.Info("START", "lc", n.clock.Tick(), "neighbors", n.neighborList(),
 		"heartbeat", n.timing.Heartbeat, "failureTimeout", n.timing.FailureTimeout,
-		"electionTimeout", n.timing.ElectionTimeout)
+		"electionTimeout", n.timing.ElectionTimeout, "step", n.stepInterval)
 	n.startMembership()
 	if n.joinVia != "" {
 		n.startJoin(n.joinVia) // the leader sends us the members, no election
@@ -348,6 +348,11 @@ func (n *Node) dispatch(m transport.Msg) {
 // only for tests (like SetHeartbeat); call it before Run.
 func (n *Node) SetStepInterval(d time.Duration) {
 	n.stepInterval = d
+}
+
+// StepInterval returns how often the node does one step of work.
+func (n *Node) StepInterval() time.Duration {
+	return n.stepInterval
 }
 
 // Clock returns the node's Lamport time. Safe to call from any goroutine.

@@ -295,3 +295,30 @@ func runSlowNode(t *testing.T, g topology.Graph, slow string, send, recv, jitter
 		t.Errorf("graph or membership changed: %v", err)
 	}
 }
+
+// The step interval only sets the speed of the computation: the timing,
+// the delay limit and the failure detection do not depend on it. A
+// cluster whose nodes step once an hour still detects a dead node within
+// the failure timeout.
+func TestStepIntervalIndependent(t *testing.T) {
+	for _, step := range []time.Duration{50 * time.Millisecond, time.Hour} {
+		n, _ := newTestNode(t, "A")
+		n.SetStepInterval(step)
+		if n.Timing() != DefaultTiming {
+			t.Errorf("step %v changed the timing to %+v", step, n.Timing())
+		}
+		if got, want := n.Timing().MaxDelay(), DefaultTiming.MaxDelay(); got != want {
+			t.Errorf("step %v: delay limit %v, want %v", step, got, want)
+		}
+	}
+
+	mem := transport.NewMemory(0)
+	c := startClusterWith(t, topology.Ring(nodeIDs(5)), mem, mem, testTiming, nil, time.Hour)
+	c.waitRepaired(t, "start")
+	start := time.Now()
+	c.stop("n3")
+	c.waitRepaired(t, "failure of n3 with 1 h steps")
+	if took := time.Since(start); took > 20*testTimeout {
+		t.Errorf("detection took %v, failure timeout %v", took, testTimeout)
+	}
+}

@@ -61,6 +61,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	envStep, err := stepFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
 
 	id := flag.String("id", "", "node ID (required)")
 	neighborsFlag := flag.String("neighbors", "", "comma-separated neighbor IDs, e.g. B,C")
@@ -73,6 +77,9 @@ func run() error {
 	recvDelay := flag.Duration("recv-delay", 0, "delay before each received message is handled")
 	jitter := flag.Duration("jitter", 0, "random extra delay up to this value, added to both")
 	compute := flag.Int("compute", 0, "start computing n-queens for this board size on this node")
+	step := flag.Duration("step-interval", envStep,
+		"how often the node processes one board, e.g. 50ms for short demos (env "+envStepInterval+"); "+
+			"it changes only the speed of the computation, not the failure detection or the delay limit")
 	heartbeat := flag.Duration("heartbeat", envTiming.Heartbeat,
 		"heartbeat interval, the same on every node (env "+envHeartbeat+")")
 	failureTimeout := flag.Duration("failure-timeout", envTiming.FailureTimeout,
@@ -87,6 +94,9 @@ func run() error {
 	}
 	if *sendDelay < 0 || *recvDelay < 0 || *jitter < 0 {
 		return errors.New("-send-delay, -recv-delay and -jitter must not be negative")
+	}
+	if *step <= 0 {
+		return errors.New("-step-interval must be positive")
 	}
 	if err := timing.Validate(); err != nil {
 		return fmt.Errorf("-heartbeat, -failure-timeout, -election-timeout: %w", err)
@@ -151,6 +161,7 @@ func run() error {
 	if err := n.SetTiming(timing); err != nil {
 		return err // cannot happen: validated above
 	}
+	n.SetStepInterval(*step)
 	tr.SetClock(n.Clock)
 	rabbit.SetClock(n.Clock)
 	if graph != nil {
