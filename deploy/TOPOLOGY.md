@@ -1,12 +1,14 @@
 # Topology of the presentation
 
 Three Linux VMs on the Mac (the recommended setup of `docs/DEPLOY.md`),
-five nodes in the ring of `deploy/topology-3vm.json`, three RabbitMQ
+five nodes in the graph of `deploy/topology-3vm.json`, three RabbitMQ
 brokers in one cluster, and the Mac with the scripts and the shared log
 folder.
 
 - **Graph edges** (undirected, from `deploy/topology-3vm.json`): a ring
-  8081 – 8082 – 8083 – 8084 – 8085 – 8081; every edge connects two VMs.
+  8081 – 8082 – 8083 – 8084 – 8085 – 8081 and the chord 8081 – 8083, so it
+  is a general graph with the triangle 8081 – 8082 – 8083 (one node per
+  VM, used by the cycle demo); every edge connects two VMs.
 - **Succession order** = the sorted IDs: `192.168.64.2:8081` (**leader**),
   `192.168.64.3:8082` (**successor**), `192.168.64.3:8084`,
   `192.168.64.4:8083`, `192.168.64.4:8085`. The leader and the successor
@@ -47,7 +49,8 @@ flowchart TB
     col["collector"]
   end
 
-  %% graph edges of deploy/topology-3vm.json (the ring)
+  %% graph edges of deploy/topology-3vm.json (ring + chord 8081-8083)
+  n1 --- n3
   n1 --- n2
   n2 --- n3
   n3 --- n4
@@ -90,22 +93,24 @@ and ssh from the Mac, the shared log folder.
  +----------------------+  +-------------------------+  +-------------------------+
    rabbit1 <=> rabbit3 too: one cluster, quorum queues replicated on all three
 
- Node graph (ring of deploy/topology-3vm.json, every edge between two VMs):
+ Node graph (deploy/topology-3vm.json: ring + chord, every edge between two VMs):
 
-        8081 (VM1, leader) ----- 8082 (VM2, successor)
-          |                          |
-        8085 (VM3)                 8083 (VM3)
-           \                       /
-            ------ 8084 (VM2) -----
+                 8082 (VM2, successor)
+                /                    \
+   8081 (VM1, leader) ----------- 8083 (VM3)      <- the chord 8081-8083
+          |                           |
+       8085 (VM3) --------------- 8084 (VM2)
+
+ Triangle 8081 - 8082 - 8083 (one node per VM): the cycle demo.
 
  Succession order: 8081 < 8082 < 8084 < 8083 < 8085   (sorted IDs)
    leader 192.168.64.2:8081, successor 192.168.64.3:8082
 ```
 
-## For the cycle demo (`scripts/cycle_demo.sh`)
+## For the cycle demo (`scripts/cycle_demo.sh`, `scripts/demo/07_cycle.sh`)
 
-A separate system of three nodes, one per VM, all neighbors of each
-other (`deploy/topology-ring3-3vm.json`):
+The triangle 8081 – 8082 – 8083 of the graph above. (A separate
+three-node system is also possible, `deploy/topology-ring3-3vm.json`.)
 
 ```mermaid
 flowchart LR
