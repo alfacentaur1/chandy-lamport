@@ -21,7 +21,7 @@ for n in "${IDS[@]}"; do [ "${n%:*}" = "$H" ] && DOWN+=("$n"); done
 mapfile -t REST < <(others_than "${DOWN[@]}")
 DEMO_CLEANUP='vms_up >/dev/null 2>&1 || true'
 
-say "$VM ($H): leader $L, the broker rabbit1 (seed), keeper of the snapshot"
+say "$VM ($H): leader $L, the broker rabbit${VM#vm}, keeper of the snapshot"
 compute_on "${REST[0]}" 8
 wait_until "work on ${REST[1]}" has_work "${REST[1]}" >/dev/null
 id=$(snapshot_now "${REST[0]}")
@@ -44,7 +44,7 @@ check "2 of 3 brokers still a cluster" brokers_ok 2
 say "multipass start $VM: the broker rejoins, the node starts again with -join"
 mark_logs
 multipass start "$VM"
-wait_until "ssh to $VM" on_host "$H" true >/dev/null
+wait_until "ssh to $VM" on_host "$H" true >/dev/null 2>&1
 [ "$(multipass info "$VM" | awk '/^IPv4/ {print $2}')" = "$H" ] || die "$VM came back with another address: scripts/vm/up.sh"
 fix_mount "$VM" "$H"
 rmq_on "$H" up -d >/dev/null 2>&1

@@ -107,8 +107,7 @@ for i in 0 1 2; do
       # its sshfs process is stuck: a clean restart of the VM mounts it again
       info "$vm: multipass restart (the mount is stuck)"
       multipass restart "$vm" </dev/null
-      TIMEOUT=120 wait_until "ssh to $vm" on "$ip" true
-      on "$ip" 'mountpoint -q /mnt/chandy-logs' || die "/mnt/chandy-logs is not mounted in $vm"
+      TIMEOUT=180 wait_until "/mnt/chandy-logs mounted in $vm" on "$ip" 'mountpoint -q /mnt/chandy-logs' 2>/dev/null
     fi
   fi
   info "$vm ready (docker, ssh, /mnt/chandy-logs)"
@@ -167,6 +166,20 @@ EOF
 done
 
 step "RabbitMQ cluster"
+# The broker config is mounted from files, so docker compose does not see
+# a change. With a new one all three restart together: values such as
+# net_ticktime must be the same on every broker.
+SUM=$(cat deploy/rabbitmq/rabbitmq.conf deploy/rabbitmq/advanced.config deploy/rabbitmq/entrypoint.sh | shasum | cut -c1-16)
+changed=""
+for i in 0 1 2; do
+  [ "$(on "${IPS[$i]}" 'cat chandy-lamport/.broker-config 2>/dev/null')" = "$SUM" ] || changed=1
+done
+if [ -n "$changed" ]; then
+  info "broker config changed: restarting all three brokers"
+  for i in 0 1 2; do
+    on "${IPS[$i]}" 'cd chandy-lamport && docker compose -f deploy/rabbitmq/compose-node.yml --env-file .env stop' >/dev/null 2>&1 || true
+  done
+fi
 for i in 0 1 2; do
   $SSH "ubuntu@${IPS[$i]}" 'cd chandy-lamport && docker compose -f deploy/rabbitmq/compose-node.yml --env-file .env up -d' >/dev/null 2>&1 ||
     die "docker compose up on ${VMS[$i]} failed (ssh ubuntu@${IPS[$i]}, then the command by hand)"
@@ -176,6 +189,7 @@ running() {
     grep -o '"running_nodes":\[[^]]*\]' | grep -o 'rabbit@' | wc -l)" -ge 3 ]
 }
 TIMEOUT=300 wait_until "rabbit1, rabbit2 and rabbit3 in one cluster" running
+for i in 0 1 2; do on "${IPS[$i]}" "echo $SUM > chandy-lamport/.broker-config"; done
 
 step "demo.env for the scenarios on the Mac"
 # .vm/vm NAME [COMMAND]: a shell or a command on vm1, vm2 or vm3 (ssh as ubuntu)

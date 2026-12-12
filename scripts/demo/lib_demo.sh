@@ -401,8 +401,8 @@ fix_mount() {
   on_host "$2" "mountpoint -q /mnt/chandy-logs" 2>/dev/null && return 0
   info "multipass restart $1 (the log folder was not mounted)"
   multipass restart "$1" </dev/null >/dev/null 2>&1 || true
-  wait_until "ssh to $1" on_host "$2" true >/dev/null
-  on_host "$2" "mountpoint -q /mnt/chandy-logs" || die "/mnt/chandy-logs is not mounted in $1"
+  # Multipass mounts the folder a few seconds after sshd is up
+  wait_until "/mnt/chandy-logs mounted in $1" on_host "$2" "mountpoint -q /mnt/chandy-logs" 2>/dev/null >/dev/null
 }
 
 # vms_up starts every VM of DEMO_VMS that is not running and waits for ssh.
@@ -413,7 +413,7 @@ vms_up() {
     if ! multipass info "${p%%=*}" 2>/dev/null | grep -q '^State: *Running'; then
       info "multipass start ${p%%=*}"
       multipass start "${p%%=*}" >/dev/null
-      wait_until "ssh to ${p%%=*}" on_host "${p#*=}" true >/dev/null
+      wait_until "ssh to ${p%%=*}" on_host "${p#*=}" true >/dev/null 2>&1
     fi
     fix_mount "${p%%=*}" "${p#*=}"
   done
