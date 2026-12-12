@@ -308,8 +308,10 @@ function build(files){
     if(dbg){if(e.msg==='SEND')snd.push({a:e.node,b:f.to,type:f.type,e});else if(e.msg==='RECV')rcv.push({a:f.from,b:e.node,type:f.type,e})}
     else if(/^(MARK|TASK)_SENT$/.test(e.msg))snd.push({a:e.node,b:f.to,type:e.msg.slice(0,4),e});
     else if(/^(MARK|TASK)_RECV$/.test(e.msg))rcv.push({a:f.from,b:e.node,type:e.msg.slice(0,4),e})}
-  const q={};for(const r of rcv)(q[r.a+'|'+r.b+'|'+r.type]??=[]).push(r);
-  const msgs=snd.filter(s=>nodes.includes(s.a)&&nodes.includes(s.b)).map(s=>{const r=(q[s.a+'|'+s.b+'|'+s.type]||[]).shift();return{a:s.a,b:s.b,type:s.type,cat:catMsg(s),se:s.e,re:r?r.e:null,fe:full.get(s.e.node+'|'+s.e.lc)||null}});
+  // With -v every message carries the sender's incarnation and number: pair SEND and RECV by them (a lost or
+  // dropped message would shift a pairing by order). Without them, pair in order per channel and type.
+  const q={},bySeq=new Map();for(const r of rcv){const f=r.e.f;if(f.inc&&f.seq)bySeq.set(r.a+'|'+f.inc+'|'+f.seq,r);else(q[r.a+'|'+r.b+'|'+r.type]??=[]).push(r)}
+  const msgs=snd.filter(s=>nodes.includes(s.a)&&nodes.includes(s.b)).map(s=>{const f=s.e.f,r=f.inc&&f.seq?bySeq.get(s.a+'|'+f.inc+'|'+f.seq):(q[s.a+'|'+s.b+'|'+s.type]||[]).shift();return{a:s.a,b:s.b,type:s.type,cat:catMsg(s),se:s.e,re:r?r.e:null,fe:full.get(s.e.node+'|'+s.e.lc)||null}});
   const snaps={},reports={};
   for(const e of evs){const id=+e.f.snapshot;if(!id)continue;const s=snaps[id]??={id,saved:{},done:{},aborted:[],recorded:[],start:null};
     if(e.msg==='STATE_SAVED'&&!s.saved[e.node])s.saved[e.node]=e;else if(e.msg==='SNAPSHOT_DONE')s.done[e.node]=e;else if(e.msg==='SNAPSHOT_ABORTED')s.aborted.push(e);
