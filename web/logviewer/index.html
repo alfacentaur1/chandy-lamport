@@ -287,13 +287,17 @@ function parseLine(s){
   const o={},re=/([\w#.]+)=("(?:[^"\\]|\\.)*"|\S+)/g;let m;
   while((m=re.exec(s))){let k=m[1],v=m[2];if(v[0]==='"'){try{v=JSON.parse(v)}catch{v=v.slice(1,-1)}}while(k in o)k+='#2';o[k]=v}
   return o.msg?o:null}
+const portOf=n=>{const s=String(n),i=s.lastIndexOf(':');return i<0?'':s.slice(i+1)};
+// Short names: the port alone when it tells the nodes apart (one machine, or several with distinct ports).
+const portsUnique=nodes=>nodes.every(portOf)&&new Set(nodes.map(portOf)).size===nodes.length;
 function namer(nodes){const host=n=>{const s=String(n),i=s.lastIndexOf(':');return i<0?s:s.slice(0,i)};
-  return new Set(nodes.map(host)).size<=1?id=>{const s=String(id??'');return s.includes(':')?':'+s.split(':').pop():s}:id=>String(id??'')}
+  return new Set(nodes.map(host)).size<=1||portsUnique(nodes)?id=>{const s=String(id??'');return s.includes(':')?':'+s.split(':').pop():s}:id=>String(id??'')}
 function build(files){
   const evs=[],per={};let bad=0;
   for(const[name,text,orig]of files){let n=0;for(const line of text.split(/\r?\n/)){const s=line.trim();if(!s)continue;const f=parseLine(s);if(!f){bad++;continue}n++;evs.push({node:String(f.node||name),lc:+f.lc||0,nl:f.lc==null||f.lc==='',t:Date.parse(f.time)||0,msg:String(f.msg),lvl:String(f.level||'').toUpperCase(),f,raw:s})}per[orig||name]=n}
   evs.sort((x,y)=>x.lc-y.lc||x.t-y.t||(x.node<y.node?-1:x.node>y.node?1:0));evs.forEach((e,i)=>e.i=i);
-  const nodes=[...new Set(evs.map(e=>e.node).filter(n=>n!=='collector'))].sort((a,b)=>a.localeCompare(b,'en',{numeric:true}));
+  let nodes=[...new Set(evs.map(e=>e.node).filter(n=>n!=='collector'))].sort((a,b)=>a.localeCompare(b,'en',{numeric:true}));
+  if(portsUnique(nodes))nodes.sort((a,b)=>+portOf(a)-+portOf(b)); // 8081..8085 in order, also across machines
   const name=namer(nodes),multi=new Set(nodes.map(n=>name(n))).size!==nodes.length||name(nodes[0]||'')===String(nodes[0]||'')&&nodes.length>1;
   const dbg=evs.some(e=>e.msg==='SEND'||e.msg==='RECV'),snd=[],rcv=[];
   // A TASK that hands boards over is logged as TASK_SENT, TASK_FORWARDED or WORK_HANDED_OVER with the lc of its SEND;
@@ -353,8 +357,21 @@ function load(files,opt={}){
   if(D.evs.length&&!D.hasCol&&!opt.sample)warn.push('collector.log is not among the files, so snapshot totals cannot be checked.');
   $('noticeText').textContent=warn.join(' ');$('notice').hidden=!warn.length;
   $('empty').style.display=D.evs.length?'none':'grid';
-  const d=dom();S.view={a:d.a,b:d.b};
+  const d=dom();S.view=focusView(d);focusSnap();
   verdict();chips();draw();overview();rangeLabel();inspector();topo();renderCon();renderSnaps();renderNodes()}
+// focusView: the last computation, from its start to its last TASK, MARK or flag. Idle time
+// before it (heartbeats, empty work requests) would squeeze it into a thin band.
+function focusView(d){
+  const cs=D.evs.filter(e=>e.msg==='COMPUTE_START');if(!cs.length)return{a:d.a,b:d.b};
+  const a=X(cs.at(-1));let b=a;
+  for(const m of D.msgs)if((m.cat==='task'||m.cat==='mark')&&X(m.se)>=a)b=Math.max(b,X(m.re||m.se));
+  for(const f of D.flags)if(X(f.e)>=a)b=Math.max(b,X(f.e));
+  const p=Math.max(S.mode==='lc'?3:50,(b-a)*.04);return{a:Math.max(d.a,a-p),b:Math.min(d.b,b+p)}}
+// focusSnap: show the cut of the last snapshot started by hand (else the last one) in the view.
+function focusSnap(){
+  const ids=Object.keys(D.snaps).map(Number).filter(id=>{const e=D.snapE[id];return e&&X(e)>=S.view.a&&X(e)<=S.view.b});if(!ids.length)return;
+  const manual=ids.filter(id=>String(D.snaps[id].start?.f.auto)!=='true'),id=Math.max(...(manual.length?manual:ids));
+  S.snap=id;S.sel={kind:'snap',id}}
 function verdict(){
   if(!D.evs.length){$('verdict').textContent='No log lines found';$('sub').textContent='Open the files from the logs folder, or drop them on the page';return}
   const reps=Object.values(D.reports).sort((a,b)=>a.snapshot-b.snapshot),last=reps.at(-1),tot=new Set(reps.map(r=>String(r.total)));
