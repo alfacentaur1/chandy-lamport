@@ -529,7 +529,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 - File: `<log dir>/<id>.log`, with every `:` in the ID replaced by `_`, e.g. `logs/127.0.0.1_8081.log` (`internal/logging/logger.go`, `TestNewWritesToDir`).
 - The log dir is `-log-dir`, else `LOG_DIR`, else `logs` (`logging.DirFromEnv`); a relative path is relative to the process's working directory. It is created if missing. The file is opened in append mode.
 - The collector writes to `<log dir>/collector.log` (ID `collector`).
-- Every node writes only its own file, so the log dir can be a folder shared by several machines (e.g. a UTM shared directory): the logs of all nodes are then in one place for the scripts and `cmd/lclog` (`docs/DEPLOY.md`, section 10).
+- Every node writes only its own file, so the log dir can be a folder shared by several machines (e.g. a UTM shared directory): the logs of all nodes are then in one place for the scripts and `cmd/lclog` (`docs/DEPLOY.md`, section 3).
 - Every line also goes to stdout (`logger.go`).
 
 **Level**
@@ -796,7 +796,7 @@ Other packages:
 
 **RabbitMQ**
 - Hosts and credentials come only from `AMQP_URL` on every machine. The same list can be used everywhere: all brokers of the cluster, e.g. `amqp://u:p@<host>:5672/,amqp://u:p@<host>:5673/,amqp://u:p@<host>:5674/`.
-- `docker-compose.yml` runs the three brokers on one host (ports 5672–5674, UI 15672–15674). One broker per machine: `deploy/rabbitmq/compose-node.yml` with `RABBIT_NAME` and `RABBIT1_IP`–`RABBIT3_IP` in `.env` (`extra_hosts`), ports 5672, 15672, 4369, 25672; step by step in `docs/DEPLOY.md`, with the topology `deploy/topology-3vm.json` (leader and successor on different machines) and a machine-failure demo.
+- `docker-compose.yml` runs the three brokers on one host (ports 5672–5674, UI 15672–15674). One broker per machine: `deploy/rabbitmq/compose-node.yml` with `RABBIT_NAME` and `RABBIT1_IP`–`RABBIT3_IP` in `.env` (`extra_hosts`), ports 5672, 15672, 4369, 25672; step by step in `docs/DEPLOY.md`: recommended three Linux VMs on the Mac (UTM or Multipass; the Mac only runs the scripts and holds the shared log folder), topology `deploy/topology-3vm.json` (leader and successor on different machines), and as an alternative Mac + two VMs with `rabbit1` in Colima (`deploy/topology-mac2vm.json`); with a machine-failure demo.
 - The user comes from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` in that machine's `.env`.
 
 **Topology files**
@@ -805,7 +805,7 @@ Other packages:
 - Alternative: start one node with a topology and add the others with `-join <ID of a running node>`.
 
 **Scripts**
-- `run.sh` starts the collector and all nodes of a topology on one machine. A script for several machines: not found. The demo scripts take any node IDs and only use REST; their log checks read `LOG_DIR`, so on several machines point `LOG_DIR` of every machine to one shared folder (`docs/DEPLOY.md`, section 10).
+- `run.sh` starts the collector and all nodes of a topology on one machine. A script that starts all nodes on several machines: not found (`docs/DEPLOY.md`, section 9, has the commands). The demo scripts take any node IDs and use REST; their log checks read `LOG_DIR`, so on several machines point `LOG_DIR` of every machine to one shared folder (`docs/DEPLOY.md`, section 3). `freeze_demo.sh` and `topology_demo.sh` reach the processes of other machines over ssh.
 - Start exactly one collector, on any machine with `AMQP_URL`. Without a shared folder the logs stay on each machine.
 
 **Other things that must be the same everywhere**
