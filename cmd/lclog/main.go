@@ -166,6 +166,12 @@ func parse(s string) map[string]string {
 		} else {
 			val, rest, _ = strings.Cut(rest, " ")
 		}
+		// The first occurrence wins: "node" is the node that logged the
+		// line; a second "node" (e.g. in NODE_DOWN, the dead node) does
+		// not replace it. It is kept as "node#2", as the viewer names it.
+		if _, dup := fields[key]; dup {
+			key += "#2"
+		}
 		fields[key] = val
 		s = rest
 	}
