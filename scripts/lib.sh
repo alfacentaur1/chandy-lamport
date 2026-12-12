@@ -206,6 +206,47 @@ Test first: ssh <user>@$host true"
 # remote CMD runs CMD on NODE_AT over ssh, without asking for a password.
 remote() { ${SSH:-ssh} -o BatchMode=yes -o ConnectTimeout=5 "$NODE_AT" "$@"; }
 
+# is_local_host HOST succeeds if HOST is a loopback address or an address
+# of this machine.
+is_local_host() {
+  case $1 in
+    127.* | localhost | ::1) return 0 ;;
+  esac
+  { ifconfig 2>/dev/null || ip -4 addr 2>/dev/null; } | grep -qE "inet (addr:)?$(re "$1")( |/)"
+}
+
+# start_node ID VIA starts node ID with -join VIA on the machine of its
+# ID: here (bin/node, AMQP_URL and LOG_DIR from the environment), or over
+# ssh on the host of the ID (SSH_USER; in REMOTE_DIR there, default
+# chandy-lamport in the home directory, with bin/node and .env as in
+# docs/DEPLOY.md). Stops with instructions if ssh does not work.
+start_node() {
+  local id=$1 via=$2 host=${1%:*} name=${1//:/_} exe
+  if is_local_host "$host"; then
+    exe=bin/node$(go env GOEXE 2>/dev/null || true)
+    [ -x "$exe" ] || die "$exe not found, run scripts/run.sh once to build it"
+    [ -n "${AMQP_URL:-}" ] || die "AMQP_URL is not set (export it or put it in .env)"
+    mkdir -p logs
+    "$exe" -id "$id" -join "$via" >>"logs/$name.out" 2>>"logs/$name.err" &
+    echo $! >>logs/pids
+    info "started $id here (pid $!), joining through $via"
+    return
+  fi
+  NODE_AT=${SSH_USER:+$SSH_USER@}$host
+  local dir=${REMOTE_DIR:-chandy-lamport}
+  # nohup and no open descriptors: ssh returns while the node runs on.
+  if ! remote "cd $dir && set -a && . ./.env && set +a && mkdir -p logs &&
+      nohup bin/node -id '$id' -join '$via' >>logs/$name.out 2>&1 </dev/null & echo \$!"; then
+    die "cannot start $id on $NODE_AT over ssh.
+Either run this script on the machine of $id, or set up ssh without a password:
+  ssh-copy-id <user>@$host        # once
+  SSH_USER=<user> $0 ...
+On $host, ~/$dir (REMOTE_DIR) must hold bin/node and .env (docs/DEPLOY.md).
+Test first: ssh <user>@$host true"
+  fi
+  info "started $id on $NODE_AT, joining through $via"
+}
+
 # signal_node SIG sends SIG (STOP, CONT) to the process found by node_pid.
 signal_node() {
   if [ -z "$NODE_AT" ]; then
