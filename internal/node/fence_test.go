@@ -172,3 +172,38 @@ func TestLoneLeaderRejoins(t *testing.T) {
 		t.Error("n1 was not fenced")
 	}
 }
+
+// All nodes cut off from each other at once (e.g. the broker queues stall
+// for longer than the failure timeout): every node ends up a lone leader
+// that declared all others dead. When messages flow again they fence each
+// other and join through each other; the first in the order must stop
+// waiting and found the system again, so all three end up in one.
+func TestTotalSplitHeals(t *testing.T) {
+	c := startCluster(t, topology.Ring(nodeIDs(3)))
+	c.waitRepaired(t, "start")
+
+	c.tr.mu.Lock()
+	c.tr.drop = func(string, transport.Msg) bool { return true }
+	c.tr.mu.Unlock()
+	waitFor(t, "every node alone", func() bool {
+		for _, id := range c.alive() {
+			st, err := c.nodes[id].Status()
+			if err != nil || len(st.Members) != 1 {
+				return false
+			}
+		}
+		return true
+	}, c)
+	c.tr.mu.Lock()
+	c.tr.drop = nil
+	c.tr.mu.Unlock()
+
+	c.leader = "n0"
+	deadline := time.Now().Add(10 * time.Second)
+	for c.repaired() != nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("not one system again: %v; state:\n%s", c.repaired(), c.describe())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
