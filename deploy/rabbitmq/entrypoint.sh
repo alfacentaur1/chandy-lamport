@@ -79,4 +79,16 @@ if [ "$me" != "$seed" ] && [ -n "$blank" ]; then
   echo "entrypoint: seed $seed is up after $((SECONDS - start))s, starting"
 fi
 
+# extra_hosts maps all three names to the machines, this broker's own name
+# too. Inside the container that address is the machine, and Erlang asks
+# epmd of its own node there: on some hosts Docker does not route it back
+# into the container (no hairpin NAT) and the start fails with
+# "register/listen error: econnrefused". Our own name resolves locally;
+# the other brokers still reach us through the machine's address.
+if grep -qE "[[:space:]]$me([[:space:]]|\$)" /etc/hosts 2>/dev/null; then
+  hosts=$(grep -vE "^[^#]*[[:space:]]$me([[:space:]]|\$)" /etc/hosts)
+  printf '%s\n127.0.1.1\t%s\n' "$hosts" "$me" > /etc/hosts 2>/dev/null ||
+    echo "entrypoint: cannot rewrite /etc/hosts, $me may resolve to the machine" >&2
+fi
+
 exec docker-entrypoint.sh rabbitmq-server

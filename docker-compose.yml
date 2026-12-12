@@ -44,6 +44,7 @@ services:
     volumes:
       - rabbit1-data:/var/lib/rabbitmq
       - ./deploy/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-cluster.conf:ro
+      - ./deploy/rabbitmq/advanced.config:/etc/rabbitmq/advanced.config:ro
       - ./deploy/rabbitmq/entrypoint.sh:/etc/rabbitmq/entrypoint.sh:ro
   rabbit2:
     <<: *rabbit
@@ -54,6 +55,7 @@ services:
     volumes:
       - rabbit2-data:/var/lib/rabbitmq
       - ./deploy/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-cluster.conf:ro
+      - ./deploy/rabbitmq/advanced.config:/etc/rabbitmq/advanced.config:ro
       - ./deploy/rabbitmq/entrypoint.sh:/etc/rabbitmq/entrypoint.sh:ro
   rabbit3:
     <<: *rabbit
@@ -64,6 +66,7 @@ services:
     volumes:
       - rabbit3-data:/var/lib/rabbitmq
       - ./deploy/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-cluster.conf:ro
+      - ./deploy/rabbitmq/advanced.config:/etc/rabbitmq/advanced.config:ro
       - ./deploy/rabbitmq/entrypoint.sh:/etc/rabbitmq/entrypoint.sh:ro
 
   # Log viewer behind Caddy (deploy/caddy/Caddyfile, docs/DEPLOY.md

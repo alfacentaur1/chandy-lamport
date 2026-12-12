@@ -42,6 +42,7 @@ services:
     volumes:
       - rabbit-data:/var/lib/rabbitmq
       - ./rabbitmq.conf:/etc/rabbitmq/conf.d/20-cluster.conf:ro
+      - ./advanced.config:/etc/rabbitmq/advanced.config:ro
       - ./entrypoint.sh:/etc/rabbitmq/entrypoint.sh:ro
     restart: unless-stopped
     healthcheck:
