@@ -61,6 +61,8 @@
 	# The viewer.
 	handle {
 		root * /srv/viewer
+		# revalidate every time (ETag), so a changed viewer shows at once
+		header Cache-Control "no-cache"
 		file_server
 	}
 }
