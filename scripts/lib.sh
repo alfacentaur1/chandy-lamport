@@ -219,7 +219,9 @@ is_local_host() {
 # ID: here (bin/node, AMQP_URL and LOG_DIR from the environment), or over
 # ssh on the host of the ID (SSH_USER; in REMOTE_DIR there, default
 # chandy-lamport in the home directory, with bin/node and .env as in
-# docs/DEPLOY.md). Stops with instructions if ssh does not work.
+# docs/DEPLOY.md). NODE_FLAGS adds flags, e.g. NODE_FLAGS=-v so that the
+# node logs every message like the others started with run.sh -v (needed
+# for cmd/lclog -check). Stops with instructions if ssh does not work.
 start_node() {
   local id=$1 via=$2 host=${1%:*} name=${1//:/_} exe
   if is_local_host "$host"; then
@@ -227,7 +229,8 @@ start_node() {
     [ -x "$exe" ] || die "$exe not found, run scripts/run.sh once to build it"
     [ -n "${AMQP_URL:-}" ] || die "AMQP_URL is not set (export it or put it in .env)"
     mkdir -p logs
-    "$exe" -id "$id" -join "$via" >>"logs/$name.out" 2>>"logs/$name.err" &
+    # shellcheck disable=SC2086 # NODE_FLAGS is a list of flags
+    "$exe" ${NODE_FLAGS:-} -id "$id" -join "$via" >>"logs/$name.out" 2>>"logs/$name.err" &
     echo $! >>logs/pids
     info "started $id here (pid $!), joining through $via"
     return
@@ -236,7 +239,7 @@ start_node() {
   local dir=${REMOTE_DIR:-chandy-lamport}
   # nohup and no open descriptors: ssh returns while the node runs on.
   if ! remote "cd $dir && set -a && . ./.env && set +a && mkdir -p logs &&
-      nohup bin/node -id '$id' -join '$via' >>logs/$name.out 2>&1 </dev/null & echo \$!"; then
+      nohup bin/node ${NODE_FLAGS:-} -id '$id' -join '$via' >>logs/$name.out 2>&1 </dev/null & echo \$!"; then
     die "cannot start $id on $NODE_AT over ssh.
 Either run this script on the machine of $id, or set up ssh without a password:
   ssh-copy-id <user>@$host        # once

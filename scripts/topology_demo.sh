@@ -19,7 +19,8 @@
 # in REMOTE_DIR there, default ~/chandy-lamport with bin/node and .env as
 # in docs/DEPLOY.md). With all nodes on this machine no ssh is needed.
 # Environment: N (board size, default 5: 10 solutions), TIMEOUT (seconds
-# per wait, default 600), LOG_DIR (lib.sh).
+# per wait, default 600), LOG_DIR (lib.sh), NODE_FLAGS (flags of the
+# restarted nodes, e.g. -v as with run.sh -v).
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
@@ -138,5 +139,5 @@ for ((i = 1; i < ${#NODES[@]}; i++)); do
   compute_check
 done
 
-step "done: 5 → 1 → 5, every step ended with $WANT solutions"
+step "done: ${#NODES[@]} → 1 → ${#NODES[@]}, every step ended with $WANT solutions"
 status_all "${NODES[@]}"
