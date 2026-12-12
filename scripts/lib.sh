@@ -178,5 +178,42 @@ show_logs() { new_logs "$1" | sed 's/^/      /'; }
 # log_count REGEX prints how many new log lines match REGEX.
 log_count() { new_logs "$1" | wc -l; }
 
+# --- processes (freeze_demo.sh) -------------------------------------------
+
+# node_pid ID finds the process of node ID: on this machine, else over
+# ssh on the host of the ID (user: SSH_USER, or the whole target in
+# FREEZE_SSH, e.g. ubuntu@192.168.64.3). Sets NODE_PID, and NODE_AT to ""
+# (this machine) or the ssh target. Stops with instructions if it cannot.
+node_pid() {
+  local id=$1 host=${1%:*}
+  NODE_AT=""
+  NODE_PID=$(pgrep -f -- "-id $id( |\$)" | head -n 1 || true)
+  [ -n "$NODE_PID" ] && return 0
+
+  NODE_AT=${FREEZE_SSH:-${SSH_USER:+$SSH_USER@}$host}
+  # The remote shell's own command line has "( |$)" after the ID, so it
+  # does not match itself.
+  if ! NODE_PID=$(remote "pgrep -f -- '-id $id( |\$)' | head -n 1"); then
+    die "$id does not run on this machine and ssh $NODE_AT failed.
+Either run this script on the machine of $id, or set up ssh without a password:
+  ssh-copy-id <user>@$host        # once
+  SSH_USER=<user> $0 ...          # or FREEZE_SSH=<user>@$host
+Test first: ssh <user>@$host true"
+  fi
+  [ -n "$NODE_PID" ] || die "no process of $id on this machine nor on $NODE_AT (is it running?)"
+}
+
+# remote CMD runs CMD on NODE_AT over ssh, without asking for a password.
+remote() { ${SSH:-ssh} -o BatchMode=yes -o ConnectTimeout=5 "$NODE_AT" "$@"; }
+
+# signal_node SIG sends SIG (STOP, CONT) to the process found by node_pid.
+signal_node() {
+  if [ -z "$NODE_AT" ]; then
+    kill "-$1" "$NODE_PID"
+  else
+    remote "kill -$1 $NODE_PID"
+  fi
+}
+
 # re ID prints ID escaped for grep -E (IDs contain dots).
 re() { printf '%s' "$1" | sed 's/[.[\*^$()+?{}|]/\\&/g'; }

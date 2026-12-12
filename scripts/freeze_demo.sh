@@ -8,10 +8,12 @@
 #
 # Usage: scripts/freeze_demo.sh <node> <node> [...]
 #   e.g. scripts/freeze_demo.sh 127.0.0.1:8081 127.0.0.1:8082 127.0.0.1:8083
-# The computation starts on the first node, the last one is frozen. The
-# frozen node must run on this machine (scripts/run.sh). Environment: N
-# (board size, default 8), FREEZE (seconds, default 10, more than the
-# failure timeout of 6 s), TIMEOUT (seconds per wait, default 600).
+# The computation starts on the first node, the last one is frozen. If
+# that node does not run on this machine, it is frozen over ssh on the
+# host of its ID (ssh without a password; SSH_USER=<user> or
+# FREEZE_SSH=<user>@<host>). Environment: N (board size, default 8),
+# FREEZE (seconds, default 10, more than the failure timeout of 6 s),
+# TIMEOUT (seconds per wait, default 600), LOG_DIR (lib.sh).
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
@@ -23,8 +25,8 @@ N=${N:-8}
 FREEZE=${FREEZE:-10}
 WANT=$(expected "$N")
 
-PID=$(pgrep -f -- "-id $VICTIM( |\$)" | head -n 1 || true)
-[ -n "$PID" ] || die "no process of $VICTIM on this machine"
+node_pid "$VICTIM"
+WHERE=${NODE_AT:-this machine}
 
 terminated_all() {
   local node st
@@ -46,14 +48,17 @@ step "snapshot on $FIRST, so the rollback has a state to go back to"
 call POST "$FIRST" /snapshot
 wait_log "SNAPSHOT_COMPLETE" "msg=SNAPSHOT_COMPLETE"
 
-step "freeze $VICTIM (PID $PID) for ${FREEZE}s"
-kill -STOP "$PID"
+step "freeze $VICTIM (PID $NODE_PID on $WHERE) for ${FREEZE}s"
+signal_node STOP
+# Never leave it frozen, also when a wait below fails.
+trap 'signal_node CONT 2>/dev/null || true' EXIT
 wait_log "failure detected" "msg=NODE_DOWN.*node=$(re "$VICTIM")"
 wait_log "rollback" "msg=ROLLBACK_START"
 sleep "$((FREEZE > 6 ? FREEZE - 6 : 0))"
 
 step "let $VICTIM go on with its old state"
-kill -CONT "$PID"
+signal_node CONT
+trap - EXIT
 # FENCED on the victim itself; the leader's FENCED_SENT does not match.
 wait_log "$VICTIM fenced" "msg=FENCED .*node=$(re "$VICTIM")( |\$)"
 show_logs "msg=(FENCED_SENT|TRANSPORT_(DOWN|UP)|RABBITMQ_(DIS)?CONNECTED|QUEUE_PURGED)"
