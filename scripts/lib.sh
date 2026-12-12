@@ -149,7 +149,8 @@ mark_logs() {
     info "log directory $LOG_DIR does not exist yet (LOG_DIR)"
   fi
   for f in "$LOG_DIR"/*.log; do
-    [ -f "$f" ] && LOG_START[$f]=$(wc -l <"$f")
+    [ -f "$f" ] || continue # no log yet: the glob stays unexpanded
+    LOG_START[$f]=$(wc -l <"$f")
   done
 }
 
