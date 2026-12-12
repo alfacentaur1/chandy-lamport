@@ -372,7 +372,7 @@ function focusView(d){
 function focusSnap(){
   const ids=Object.keys(D.snaps).map(Number).filter(id=>{const e=D.snapE[id];return e&&X(e)>=S.view.a&&X(e)<=S.view.b});if(!ids.length)return;
   const manual=ids.filter(id=>String(D.snaps[id].start?.f.auto)!=='true'),id=Math.max(...(manual.length?manual:ids));
-  S.snap=id;S.sel={kind:'snap',id}}
+  S.snap=id;S.sel={kind:'snap',id};S.autoSnap=true} // the cut shows, the other messages are not dimmed until a click
 function verdict(){
   if(!D.evs.length){$('verdict').textContent='No log lines found';$('sub').textContent='Open the files from the logs folder, or drop them on the page';return}
   const reps=Object.values(D.reports).sort((a,b)=>a.snapshot-b.snapshot),last=reps.at(-1),tot=new Set(reps.map(r=>String(r.total)));
@@ -406,12 +406,12 @@ $('prev').addEventListener('click',()=>jump(-1));$('next').addEventListener('cli
 
 /* ---------- selection ---------- */
 function center(v,force){const w=S.view.b-S.view.a;if(force||v<S.view.a+w*.05||v>S.view.b-w*.05)goView(v-w/2,v+w/2);else draw()}
-function selectSnap(id){S.snap=id;S.sel={kind:'snap',id};const s=D.snaps[id],pts=[...Object.values(s.saved),...Object.values(s.done),...s.recorded].map(X);
+function selectSnap(id){S.snap=id;S.autoSnap=false;S.sel={kind:'snap',id};const s=D.snaps[id],pts=[...Object.values(s.saved),...Object.values(s.done),...s.recorded].map(X);
   if(pts.length){const a=Math.min(...pts),b=Math.max(...pts),p=Math.max(S.mode==='lc'?4:60,(b-a)*.35);goView(a-p,b+p)}else draw();
   inspector();topo();renderSnaps()}
 function selectEv(e,force){S.sel={kind:'ev',e};center(X(e),force);inspector();topo();markCon()}
 function pickFlag(f){if(f.kind==='snap')selectSnap(f.id);else selectEv(f.e,true)}
-function clearSel(){S.sel=null;S.snap=null;draw();inspector();topo();markCon();renderSnaps()}
+function clearSel(){S.sel=null;S.snap=null;S.autoSnap=false;draw();inspector();topo();markCon();renderSnaps()}
 $('clr').addEventListener('click',clearSel);
 
 /* ---------- diagram ---------- */
@@ -459,7 +459,7 @@ function draw(){
   /* messages */
   const sel=S.sel;
   for(const m of D.msgs){if(!S.show[m.cat]&&!inF.has(m))continue;const ya=Y[m.a],yb=Y[m.b],x1=x(X(m.se)),x2=m.re?x(X(m.re)):x1+24;if(Math.max(x1,x2)<L||Math.min(x1,x2)>W)continue;
-    const on=sel?.kind==='msg'&&sel.m===m,dim=(S.focus&&S.focus!==m.a&&S.focus!==m.b)||(S.snap&&!inF.has(m)&&m.cat!=='mark'),y2=m.re?yb:ya+(yb-ya)*.4;
+    const on=sel?.kind==='msg'&&sel.m===m,dim=(S.focus&&S.focus!==m.a&&S.focus!==m.b)||(S.snap&&!S.autoSnap&&!inF.has(m)&&m.cat!=='mark'),y2=m.re?yb:ya+(yb-ya)*.4;
     if(inF.has(m)){c.strokeStyle=k.gold;c.lineWidth=7;c.globalAlpha=.5;c.beginPath();c.moveTo(x1,ya);c.lineTo(x2,y2);c.stroke()}
     c.globalAlpha=on?1:dim?.14:m.cat==='hb'?.7:1;c.strokeStyle=c.fillStyle=on?k.ink:cc[m.cat];c.lineWidth=on?2.5:m.cat==='task'||m.cat==='mark'?1.75:1.2;
     if(!m.re)c.setLineDash([4,3]);c.beginPath();c.moveTo(x1,ya);c.lineTo(x2,y2);c.stroke();c.setLineDash([]);
