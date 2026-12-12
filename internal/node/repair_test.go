@@ -142,10 +142,13 @@ func TestRepairTreeRootEdges(t *testing.T) {
 
 // n2 in Line(3) has only n1 as neighbor and keeps asking it for work.
 // When n1 dies, the unanswered WORK_REQUEST must not block n2: after
-// the repair (new edge n0 - n2) n2 asks n0.
+// the repair (new edge n0 - n2) n2 asks n0. N=10 runs long enough.
 func TestRepairWorkRequestToDead(t *testing.T) {
 	c := startCluster(t, topology.Line(nodeIDs(3)))
 	c.waitRepaired(t, "start")
+	if _, err := c.nodes["n0"].StartCompute(10); err != nil {
+		t.Fatal(err)
+	}
 
 	c.stop("n1")
 	c.waitRepaired(t, "repair")

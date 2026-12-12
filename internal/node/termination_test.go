@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"sync"
 	"testing"
@@ -308,23 +307,35 @@ func TestTerminationSecondCompute(t *testing.T) {
 	}
 }
 
-// An idle node backs off: the gaps between its WORK_REQUESTs (all
-// answered with an empty TASK, no computation yet) grow from one step
-// up to backoffMaxSteps steps. After the termination it sends none.
+// An idle node backs off: after each empty TASK the wait for its next
+// WORK_REQUEST doubles from one step up to backoffMaxSteps steps. With
+// no computation it asks nobody; after the termination it sends none.
 func TestTerminationBackoff(t *testing.T) {
 	c := startCluster(t, topology.Pair("n0", "n1"))
-	step := c.nodes["n1"].stepInterval // set before Run, not changed later
+	n := c.nodes["n1"]
+	step := n.stepInterval // set before Run, not changed later
 
 	const count = 7
-	waitFor(t, fmt.Sprintf("%d WORK_REQUESTs from n1", count), func() bool {
-		return len(c.requests("n1")) >= count
-	}, c)
-	r := c.requests("n1")
-	for i := range count - 1 {
-		want := min(step<<i, backoffMaxSteps*step) // delays only make gaps longer
-		if gap := r[i+1].Sub(r[i]); gap < want {
-			t.Errorf("gap %d = %v, want at least %v", i, gap, want)
+	var gaps []time.Duration
+	n.Do(func() {
+		n.resetBackoff()
+		for range count - 1 {
+			now := time.Now()
+			n.backoffAfterEmpty()
+			gaps = append(gaps, n.term.nextRequest.Sub(now))
 		}
+		n.resetBackoff()
+	})
+	for i, gap := range gaps {
+		want := min(step<<i, backoffMaxSteps*step)
+		if gap < want || gap > want+step {
+			t.Errorf("wait %d = %v, want %v", i, gap, want)
+		}
+	}
+
+	time.Sleep(20 * c.tm.heartbeat)
+	if r := len(c.requests("n0")) + len(c.requests("n1")); r != 0 {
+		t.Errorf("%d WORK_REQUESTs with no computation, want 0", r)
 	}
 
 	if _, err := c.nodes["n0"].StartCompute(8); err != nil {

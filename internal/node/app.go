@@ -27,8 +27,8 @@ func (n *Node) step() {
 		n.processTask()
 		return
 	}
-	if n.waitingForWork || !n.canRequestWork() || !n.netUp {
-		return // terminated, waiting after empty TASKs, or cut off from the network
+	if n.computeN == 0 || n.waitingForWork || !n.canRequestWork() || !n.netUp {
+		return // no computation, terminated, waiting after empty TASKs, or cut off
 	}
 
 	to, ok := n.randomNeighbor() // if node has neighbor
