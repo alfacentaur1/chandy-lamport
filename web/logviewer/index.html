@@ -482,7 +482,12 @@ function draw(){
     c.globalAlpha=on?1:dim?.14:m.cat==='hb'?.7:1;c.strokeStyle=c.fillStyle=on?k.ink:cc[m.cat];c.lineWidth=on?2.5:m.cat==='task'||m.cat==='mark'?1.75:1.2;
     if(!m.re)c.setLineDash([4,3]);c.beginPath();c.moveTo(x1,ya);c.lineTo(x2,y2);c.stroke();c.setLineDash([]);
     const an=Math.atan2(y2-ya,x2-x1),hs=on?9:7;c.beginPath();c.moveTo(x2,y2);c.lineTo(x2-hs*Math.cos(an-.38),y2-hs*Math.sin(an-.38));c.lineTo(x2-hs*Math.cos(an+.38),y2-hs*Math.sin(an+.38));c.closePath();c.fill();
-    c.beginPath();c.arc(x1,ya,on?3:2,0,7);c.fill();c.globalAlpha=1;hits.push({kind:'msg',m,x1,y1:ya,x2,y2})}
+    c.beginPath();c.arc(x1,ya,on?3:2,0,7);c.fill();
+    // Long in Lamport time but quick in reality (the sender's clock stood still: a killed, revived or new process):
+    // write the real delay on it, so it does not look like a message that waited.
+    if(S.mode==='lc'&&m.re&&m.se.t&&m.re.t&&x2-x1>90&&m.re.lc-m.se.lc>20&&m.re.t-m.se.t<1000&&!dim){const t=`${m.re.t-m.se.t} ms`;
+      c.font=`500 11px ${F}`;const tw=c.measureText(t).width,mx=(x1+x2)/2,my=(ya+y2)/2;c.globalAlpha=1;c.fillStyle=k.bg;c.fillRect(mx-tw/2-3,my-8,tw+6,14);c.fillStyle=on?k.ink:cc[m.cat];c.textAlign='center';c.fillText(t,mx,my+3)}
+    c.globalAlpha=1;hits.push({kind:'msg',m,x1,y1:ya,x2,y2})}
   /* markers */
   if(S.markers)for(const e of D.evs){const y=Y[e.node];if(y==null)continue;const px=x(X(e));if(px<L-8||px>W+8)continue;c.globalAlpha=S.focus&&S.focus!==e.node?.3:1;let g=1;const h=Math.min(12,G*.36);
     switch(e.msg){
