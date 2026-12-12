@@ -454,7 +454,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 - `POST /compute?n=N` → `startCompute` on any node. No leader is involved:
   - `ErrKilled`, `ErrJoining` (waiting for JOIN_ACK), `ErrLeaving`, or `ErrComputeRunning` if this node has boards or knows of a computation that has not terminated (`computeRunning`).
   - The computation gets an ID, the Lamport timestamp of its start: `Compute{Clock: lc of the start, Node: this node, N}` (`transport.Compute`). IDs are ordered by `Clock`, then `Node` (`Compare`); the zero value means none.
-  - `adoptCompute` makes it the node's computation and sends `COMPUTE_START` to every neighbor (`COMPUTE_ADOPTED`); `beginCompute` puts the empty board into `Pending` and logs `COMPUTE_START` (lc, n, compute). `beginCompute` also forgets the kept snapshots and, after a termination, resumes. The rollback restart calls `beginCompute` on the leader, with the same ID.
+  - The origin logs `COMPUTE_START` (lc = the ID's clock, n, compute) first; `adoptCompute` then makes it the node's computation and sends `COMPUTE_START` to every neighbor (`COMPUTE_ADOPTED`); `beginCompute` puts the empty board into `Pending`, forgets the kept snapshots and, after a termination, resumes. The rollback restart calls `beginCompute` on the leader, with the same ID, and logs `COMPUTE_RESTARTED`.
 - `cmd/node -compute N` does the same at startup (`cmd/node/main.go`).
 
 **How the other nodes learn of it**

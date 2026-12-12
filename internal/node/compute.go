@@ -71,6 +71,9 @@ func (n *Node) startCompute(size int) error {
 		return ErrComputeRunning
 	}
 	c := transport.Compute{Clock: n.clock.Tick(), Node: n.ID, N: size}
+	// Logged before the flood: its lc is the computation's ID, and the
+	// neighbors' COMPUTE_ADOPTED come after it in Lamport order.
+	n.log.Info("COMPUTE_START", "lc", c.Clock, "n", size, "compute", c.String())
 	n.adoptCompute(c, "")
 	n.beginCompute(size)
 	return nil
@@ -85,7 +88,6 @@ func (n *Node) beginCompute(size int) {
 		Pending: [][]int{{}}, // empty board start
 	}
 	n.computeN = size
-	n.log.Info("COMPUTE_START", "lc", n.clock.Tick(), "n", size, "compute", n.compute.String())
 	n.forgetSnapshots() // keeper: never roll back into an older computation
 	if n.term.terminated {
 		n.resume("node", n.ID)

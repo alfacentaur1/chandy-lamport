@@ -229,6 +229,7 @@ func (n *Node) startRollback() {
 	}
 
 	if snap.id == 0 {
+		n.log.Info("COMPUTE_RESTARTED", "lc", n.clock.Tick(), "n", size, "compute", n.compute.String(), "reason", "no snapshot to roll back to")
 		n.beginCompute(size) // state was cleared everywhere, start again
 	}
 }
