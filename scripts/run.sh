@@ -6,7 +6,9 @@
 #   N is the board size used in the printed curl commands (default 8).
 #
 # Needs RabbitMQ (docker compose up -d) and AMQP_URL, either exported
-# or in .env. Logs go to logs/, process IDs to logs/pids.
+# or in .env. The programs write their <id>.log to LOG_DIR (exported or in
+# .env; default logs/, may be a folder shared by several machines); their
+# stdout and stderr and the process IDs stay in logs/ on this machine.
 set -euo pipefail
 
 VFLAG=""   # -v or empty, used unquoted
@@ -31,7 +33,9 @@ if [ -z "${AMQP_URL:-}" ]; then
   exit 1
 fi
 
-mkdir -p logs bin
+LOG_DIR=${LOG_DIR:-logs}
+export LOG_DIR             # the programs take -log-dir from it
+mkdir -p logs bin "$LOG_DIR"
 if [ -s logs/pids ]; then
   echo "logs/pids exists, nodes may still be running. Stop them first:" >&2
   echo "  kill \$(cat logs/pids) && rm logs/pids" >&2
@@ -46,7 +50,7 @@ go build -o "bin/collector$EXE" ./cmd/collector
 # Node IDs are the keys of the JSON object: lines like  "127.0.0.1:8081": [
 IDS=$(grep -o '"[^"]*": *\[' "$TOPO" | cut -d'"' -f2)
 
-# Each program logs to logs/<id>.log itself; stderr catches startup
+# Each program logs to $LOG_DIR/<id>.log itself; stderr catches startup
 # errors. Stdout (the same lines as the log) goes to logs/<id>.out and
 # logs/collector.out.
 "bin/collector$EXE" $VFLAG -topology "$TOPO" >logs/collector.out 2>logs/collector.err &
@@ -69,9 +73,9 @@ All running. Try:
   curl -X POST "http://$LAST/compute?n=$N"        # on any node; it spreads by itself
   curl -X POST "http://$FIRST/snapshot"           # next free ID; or ?id=5
   curl "http://$FIRST/status"                     # terminated, totalSolutions
-  tail -f logs/collector.log                      # snapshot reports
+  tail -f $LOG_DIR/collector.log                  # snapshot reports
   tail -f logs/${FIRST//:/_}.out                  # output of one node
-  grep -hE "TERMINATION_DETECTED|COMPUTATION_(TERMINATED|RESUMED)" logs/*.log
+  grep -hE "TERMINATION_DETECTED|COMPUTATION_(TERMINATED|RESUMED)" $LOG_DIR/*.log
 
 Join a new node (no -topology; the leader picks its neighbors):
   bin/node$EXE $VFLAG -id $NEW -join $FIRST >logs/${NEW//:/_}.out 2>logs/${NEW//:/_}.err & echo \$! >> logs/pids
@@ -79,11 +83,11 @@ Join a new node (no -topology; the leader picks its neighbors):
 Make a node leave (hands its work to a neighbor, then stops):
   curl -X POST "http://$LAST/leave"
 Join, leave and failure events in the logs:
-  grep -hE "JOIN_SENT|NODE_JOINED|EDGE_ADDED|JOINED|LEAVE_START|WORK_HANDED_OVER|NODE_LEFT|LEFT|ROLLBACK" logs/*.log
+  grep -hE "JOIN_SENT|NODE_JOINED|EDGE_ADDED|JOINED|LEAVE_START|WORK_HANDED_OVER|NODE_LEFT|LEFT|ROLLBACK" $LOG_DIR/*.log
 
 Merge all logs in Lamport order (-v logs: also check lc(RECV) > lc(SEND)):
-  go run ./cmd/lclog logs/*.log | less
-  go run ./cmd/lclog -check logs/*.log
+  go run ./cmd/lclog $LOG_DIR/*.log | less
+  go run ./cmd/lclog -check $LOG_DIR/*.log
 Freeze a node like a hung machine, then let it go on (it is fenced):
   scripts/freeze_demo.sh $FIRST $LAST
 

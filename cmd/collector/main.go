@@ -61,6 +61,7 @@ func run() error {
 	nodes := flag.Int("nodes", 0, "optional number of nodes (instead of -topology), used for results without members")
 	timeout := flag.Duration("timeout", 30*time.Second, "give up on a snapshot this long after its first result")
 	verbose := flag.Bool("v", false, "verbose logging")
+	logDir := flag.String("log-dir", logging.DirFromEnv(), "directory for collector.log; may be shared by several machines (env LOG_DIR)")
 	flag.Parse()
 
 	var g topology.Graph
@@ -77,7 +78,7 @@ func run() error {
 		return errors.New("-nodes must not be negative")
 	}
 
-	log, logFile, err := logging.New(transport.CollectorID, *verbose)
+	log, logFile, err := logging.New(*logDir, transport.CollectorID, *verbose)
 	if err != nil {
 		return fmt.Errorf("create logger: %w", err)
 	}

@@ -53,6 +53,7 @@ Everything here is taken from the code and scripts in this repository. Reference
 | `-topology` | `""` | Topology JSON file. The neighbors of `-id` come from it, and the node learns the whole graph and all members (`main.go`). |
 | `-join` | `""` | Join a running system through this node ID. Cannot be combined with `-topology` or `-neighbors` (`main.go`). |
 | `-v` | `false` | Debug log level: also logs every sent and received message. |
+| `-log-dir` | `logs` (env `LOG_DIR`) | Directory for `<id>.log`. May be a folder shared by several machines (section 7). |
 | `-listen` | `""` | REST address, e.g. `:8081`. By default `":" + port` of `-id` (`main.go`). |
 | `-send-delay` | `0` | Delay before each message is sent. |
 | `-recv-delay` | `0` | Delay before each received message is handled. |
@@ -74,6 +75,7 @@ Everything here is taken from the code and scripts in this repository. Reference
 | `-nodes` | `0` | Optional node count, instead of `-topology`. Same use. |
 | `-timeout` | `30s` | Give up on a snapshot this long after its first result. |
 | `-v` | `false` | Debug log level. |
+| `-log-dir` | `logs` (env `LOG_DIR`) | Directory for `collector.log`. |
 
 - `-topology` and `-nodes` together are an error (`main.go`).
 - Nodes always send their member list (`internal/node/snapshot.go`), so the collector normally waits for the members named in the first result (`collector/main.go`).
@@ -107,7 +109,7 @@ Everything here is taken from the code and scripts in this repository. Reference
 - `-v` sets the level to Debug (`internal/logging/logger.go`), which adds the Debug events from section 7 (SEND, RECV, RECORDED, …).
 
 ### Batch scripts
-All of them take the node IDs as arguments (no hard-coded ports), start the computation on the first node (`compute` in `lib.sh`; any node accepts it), call the REST APIs of nodes that are already running (start them with `run.sh`), print every step and then the matching log lines from `logs/*.log` (only lines written since the step started). Shared helpers are in `scripts/lib.sh` (curl, JSON fields with grep/sed, no jq). `TIMEOUT` (default 600 s) limits every wait. The log checks work for nodes running on the same machine.
+All of them take the node IDs as arguments (no hard-coded ports), start the computation on the first node (`compute` in `lib.sh`; any node accepts it), call the REST APIs of nodes that are already running (start them with `run.sh`), print every step and then the matching log lines from `$LOG_DIR/*.log` (only lines written since the step started; a file that appears later is read from its start). `LOG_DIR` is taken from the environment, else from `.env`, else `logs`; with a folder shared by all machines the log checks see every node. Shared helpers are in `scripts/lib.sh` (curl, JSON fields with grep/sed, no jq). `TIMEOUT` (default 600 s) limits every wait. They need bash 4+; `lib.sh` stops with a message on an older one (macOS `/bin/bash` is 3.2: `brew install bash`).
 
 - `scripts/scenario.sh <node>...`: status, `POST /compute` on the first node, `SNAPSHOTS` (default 3) snapshots `PAUSE` (default 2) seconds apart with the next free ID, status again. `N` default 8.
 - `scripts/kill_revive.sh <node> <node> <node>...`: computes `N` (default 8) from the first node, takes a snapshot from the first node, kills the third node, waits for `NODE_DOWN` and `ROLLBACK_APPLIED`, revives it, waits for its `JOINED` and for `TERMINATION_DETECTED`, compares the total with the expected one and prints the status of all nodes.
@@ -524,9 +526,10 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 ## 7. Logs
 
 **Where**
-- File: `logs/<id>.log`, with every `:` in the ID replaced by `_`, e.g. `logs/127.0.0.1_8081.log` (`internal/logging/logger.go`).
-- The collector writes to `logs/collector.log` (ID `collector`).
-- `logs` is relative to the process's working directory. It is created if missing. The file is opened in append mode.
+- File: `<log dir>/<id>.log`, with every `:` in the ID replaced by `_`, e.g. `logs/127.0.0.1_8081.log` (`internal/logging/logger.go`, `TestNewWritesToDir`).
+- The log dir is `-log-dir`, else `LOG_DIR`, else `logs` (`logging.DirFromEnv`); a relative path is relative to the process's working directory. It is created if missing. The file is opened in append mode.
+- The collector writes to `<log dir>/collector.log` (ID `collector`).
+- Every node writes only its own file, so the log dir can be a folder shared by several machines (e.g. a UTM shared directory): the logs of all nodes are then in one place for the scripts and `cmd/lclog` (`docs/DEPLOY.md`, section 10).
 - Every line also goes to stdout (`logger.go`).
 
 **Level**
@@ -802,8 +805,8 @@ Other packages:
 - Alternative: start one node with a topology and add the others with `-join <ID of a running node>`.
 
 **Scripts**
-- `run.sh` starts the collector and all nodes of a topology on one machine. A script for several machines: not found. The demo scripts take any node IDs and only use REST, but their log checks read `logs/` of the machine they run on.
-- Start exactly one collector, on any machine with `AMQP_URL`. Logs stay on each machine in `logs/`.
+- `run.sh` starts the collector and all nodes of a topology on one machine. A script for several machines: not found. The demo scripts take any node IDs and only use REST; their log checks read `LOG_DIR`, so on several machines point `LOG_DIR` of every machine to one shared folder (`docs/DEPLOY.md`, section 10).
+- Start exactly one collector, on any machine with `AMQP_URL`. Without a shared folder the logs stay on each machine.
 
 **Other things that must be the same everywhere**
 - The same timing on every node: `-heartbeat`, `-failure-timeout`, `-election-timeout` or the same `HEARTBEAT_INTERVAL`, `FAILURE_TIMEOUT`, `ELECTION_TIMEOUT` in every `.env` (section 8).

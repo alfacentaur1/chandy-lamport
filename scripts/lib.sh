@@ -2,11 +2,29 @@
 # topology_demo.sh, scenario.sh). Source it, do not run it.
 #
 # The nodes are controlled through their REST APIs (curl). Log lines are
-# read from logs/<id>.log, so the log checks work for nodes started on
-# this machine from the repository root (scripts/run.sh does that).
-# Needs bash 4+ and curl; no jq.
+# read from $LOG_DIR/<id>.log (LOG_DIR from the environment or .env,
+# default logs/ in the repository root). With every node writing its
+# own file into a folder shared by all machines (e.g. a UTM shared
+# directory, docs/DEPLOY.md), the log checks see the nodes of every
+# machine. Needs bash 4+ (macOS: brew install bash) and curl; no jq.
+
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+  echo "ERROR: these scripts need bash 4 or newer, this is $BASH_VERSION." >&2
+  echo "macOS: brew install bash, then put /opt/homebrew/bin first in PATH" >&2
+  echo "       or run e.g. /opt/homebrew/bin/bash $0" >&2
+  exit 1
+fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+# LOG_DIR: exported, else from .env, else logs. Exported, so nodes started
+# by the scripts (topology_demo.sh) write there too.
+if [ -z "${LOG_DIR:-}" ] && [ -f .env ]; then
+  LOG_DIR=$(grep -E '^LOG_DIR=' .env | tail -n 1 | cut -d= -f2- | tr -d '"'"'" || true)
+fi
+LOG_DIR=${LOG_DIR:-logs}
+LOG_DIR=${LOG_DIR/#\~/$HOME}
+export LOG_DIR
 
 TIMEOUT=${TIMEOUT:-600}   # seconds to wait for one event
 
@@ -121,11 +139,16 @@ wait_until() {
 # --- logs -----------------------------------------------------------------
 
 # Lines already in the logs when mark_logs ran are not shown or waited for.
+# Files that appear later (a node started meanwhile, on any machine) are
+# read from their start.
 declare -A LOG_START
 mark_logs() {
   local f
   LOG_START=()
-  for f in logs/*.log; do
+  if ! [ -d "$LOG_DIR" ]; then
+    info "log directory $LOG_DIR does not exist yet (LOG_DIR)"
+  fi
+  for f in "$LOG_DIR"/*.log; do
     [ -f "$f" ] && LOG_START[$f]=$(wc -l <"$f")
   done
 }
@@ -134,7 +157,7 @@ mark_logs() {
 # REGEX, without the time stamp.
 new_logs() {
   local f
-  for f in logs/*.log; do
+  for f in "$LOG_DIR"/*.log; do
     [ -f "$f" ] || continue
     tail -n +$((${LOG_START[$f]:-0} + 1)) "$f" | grep -E -- "$1" | sed 's/^time=[^ ]* level=[A-Z]* //' || true
   done

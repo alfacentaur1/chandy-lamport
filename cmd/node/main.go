@@ -67,6 +67,7 @@ func run() error {
 	topoFile := flag.String("topology", "", "topology JSON file; neighbors of -id are taken from it")
 	joinVia := flag.String("join", "", "join a running system through this node ID (no -topology, no -neighbors)")
 	verbose := flag.Bool("v", false, "verbose: also log every sent and received message")
+	logDir := flag.String("log-dir", logging.DirFromEnv(), "directory for <id>.log; may be shared by several machines (env LOG_DIR)")
 	listen := flag.String("listen", "", "REST API address, e.g. :8081 (default: port from -id)")
 	sendDelay := flag.Duration("send-delay", 0, "delay before each message is sent, e.g. 200ms")
 	recvDelay := flag.Duration("recv-delay", 0, "delay before each received message is handled")
@@ -110,7 +111,7 @@ func run() error {
 		addr = ":" + port
 	}
 
-	log, logFile, err := logging.New(*id, *verbose)
+	log, logFile, err := logging.New(*logDir, *id, *verbose)
 	if err != nil {
 		return fmt.Errorf("create logger: %w", err)
 	}
