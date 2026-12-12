@@ -302,14 +302,14 @@ function build(files){
   const dbg=evs.some(e=>e.msg==='SEND'||e.msg==='RECV'),snd=[],rcv=[];
   // A TASK that hands boards over is logged as TASK_SENT, TASK_FORWARDED or WORK_HANDED_OVER with the lc of its SEND;
   // any other TASK SEND is the empty answer to a work request and is drawn with the work requests.
-  const full=new Set(evs.filter(e=>/^(TASK_SENT|TASK_FORWARDED|WORK_HANDED_OVER)$/.test(e.msg)).map(e=>e.node+'|'+e.lc));
+  const full=new Map(evs.filter(e=>/^(TASK_SENT|TASK_FORWARDED|WORK_HANDED_OVER)$/.test(e.msg)).map(e=>[e.node+'|'+e.lc,e]));
   const catMsg=s=>dbg&&s.type==='TASK'&&!full.has(s.e.node+'|'+s.e.lc)?'wreq':catOf(s.type);
   for(const e of evs){const f=e.f;
     if(dbg){if(e.msg==='SEND')snd.push({a:e.node,b:f.to,type:f.type,e});else if(e.msg==='RECV')rcv.push({a:f.from,b:e.node,type:f.type,e})}
     else if(/^(MARK|TASK)_SENT$/.test(e.msg))snd.push({a:e.node,b:f.to,type:e.msg.slice(0,4),e});
     else if(/^(MARK|TASK)_RECV$/.test(e.msg))rcv.push({a:f.from,b:e.node,type:e.msg.slice(0,4),e})}
   const q={};for(const r of rcv)(q[r.a+'|'+r.b+'|'+r.type]??=[]).push(r);
-  const msgs=snd.filter(s=>nodes.includes(s.a)&&nodes.includes(s.b)).map(s=>{const r=(q[s.a+'|'+s.b+'|'+s.type]||[]).shift();return{a:s.a,b:s.b,type:s.type,cat:catMsg(s),se:s.e,re:r?r.e:null}});
+  const msgs=snd.filter(s=>nodes.includes(s.a)&&nodes.includes(s.b)).map(s=>{const r=(q[s.a+'|'+s.b+'|'+s.type]||[]).shift();return{a:s.a,b:s.b,type:s.type,cat:catMsg(s),se:s.e,re:r?r.e:null,fe:full.get(s.e.node+'|'+s.e.lc)||null}});
   const snaps={},reports={};
   for(const e of evs){const id=+e.f.snapshot;if(!id)continue;const s=snaps[id]??={id,saved:{},done:{},aborted:[],recorded:[],start:null};
     if(e.msg==='STATE_SAVED'&&!s.saved[e.node])s.saved[e.node]=e;else if(e.msg==='SNAPSHOT_DONE')s.done[e.node]=e;else if(e.msg==='SNAPSHOT_ABORTED')s.aborted.push(e);
@@ -498,9 +498,11 @@ function nearest(mx,my){let best=null,bd=70;
   for(const h of hits){let d;if(h.kind==='ev')d=(h.x-mx)**2+(h.y-my)**2-14;else{const dx=h.x2-h.x1,dy=h.y2-h.y1,l=dx*dx+dy*dy||1,t=Math.max(0,Math.min(1,((mx-h.x1)*dx+(my-h.y1)*dy)/l));d=(h.x1+t*dx-mx)**2+(h.y1+t*dy-my)**2}
     if(d<bd){bd=d;best=h}}return best}
 const flagAt=mx=>fhits.find(h=>mx>=h.x1&&mx<=h.x2)||null;
+// mtype: the message type, telling an empty TASK (answer to a work request, no boards) from one that hands over boards.
+const mtype=m=>m.type==='TASK'&&m.cat==='wreq'?'TASK, empty answer (no boards)':m.type;
 function tipHTML(h){if(h.fl){const f=h.fl;return`<b>${esc(f.kind==='snap'?`Snapshot #${f.id}`:f.label)}</b>\n${esc(f.kind==='snap'?`started by ${D.snaps[f.id].start?.node||'?'} at lc ${f.e.lc}`:f.tip||f.e.msg)}\nClick to select`}
   if(h.kind==='ev')return`<b>${esc(h.e.msg)}</b>  ${esc(nm(h.e.node))}, lc ${h.e.lc}\n${esc(detail(h.e.f).slice(0,140))}`;
-  const m=h.m;return`<b>${esc(m.type)}</b>  ${esc(nm(m.a))} to ${esc(nm(m.b))}\nsent at lc ${m.se.lc}, `+(m.re?`received at lc ${m.re.lc}`:'never received')}
+  const m=h.m;return`<b>${esc(mtype(m))}</b>  ${esc(nm(m.a))} to ${esc(nm(m.b))}\nsent at lc ${m.se.lc}, `+(m.re?`received at lc ${m.re.lc}`:'never received')}
 let drag=null;
 const pos=ev=>{const r=cv.getBoundingClientRect();return[ev.clientX-r.left,ev.clientY-r.top,r]};
 cv.addEventListener('pointerdown',ev=>{if(!D||ev.button>0)return;cv.setPointerCapture(ev.pointerId);drag={x:ev.clientX,a:S.view.a,b:S.view.b,moved:false}});
@@ -545,8 +547,8 @@ function inspector(){const el=$('insp'),s=S.sel;$('clr').hidden=!s&&!S.snap;
   if(!s){$('dTitle').textContent='Run';const L=Object.values(D.life),down=L.filter(l=>l.why&&l.why!=='left').length,left=L.filter(l=>l.why==='left').length,lost=D.msgs.filter(m=>!m.re).length;
     el.innerHTML=kv([['Nodes',`${D.nodes.length}, ${D.nodes.length-down-left} alive at the end`],['Log lines',D.evs.length.toLocaleString('en')+(D.dbg?'':', no debug lines')],['Files',D.files],['Lamport span',D.maxLc.toLocaleString('en')],['Wall time',D.t1>D.t0?((D.t1-D.t0)/1000).toFixed(1)+' s':'–'],['Messages',`${D.msgs.length.toLocaleString('en')}`+(lost?`, ${lost} never received`:'')],['Snapshots',Object.keys(D.snaps).length],['Failures',down],...(left?[['Left',left]]:[]),['Leader changes',D.leaders.length],['Rollbacks',D.rollbacks.length]])+
       `<p class="note">Click an arrow, a marker or a flag to inspect it. Click a node name to follow one node. Press <kbd>?</kbd> for shortcuts.</p>`;return}
-  if(s.kind==='msg'){const m=s.m,cs=Object.values(D.snaps).find(q=>inflight(q).includes(m));$('dTitle').textContent=`${m.type} message`;
-    el.innerHTML=`<div class="ih">${swatch(m.cat)}<span>${esc(nm(m.a))} to ${esc(nm(m.b))}</span></div>`+kv([['From',esc(m.a)],['To',esc(m.b)],['Sent','lc '+m.se.lc+', '+wall(m.se.t)],['Received',m.re?'lc '+m.re.lc+', '+wall(m.re.t):'never received'],['Delay',m.re?`${m.re.lc-m.se.lc} lc`+(m.se.t&&m.re.t?`, ${m.re.t-m.se.t} ms`:''):'–'],...(m.se.f.count?[['Boards',esc(m.se.f.count)]]:[]),...(cs?[['Snapshot',`In flight across the cut of #${cs.id}, so it belongs to the state of channel ${esc(nm(m.a))} to ${esc(nm(m.b))}`]]:[])])+`<div class="raw">${esc(m.se.raw)}${m.re?'\n'+esc(m.re.raw):''}</div>`;return}
+  if(s.kind==='msg'){const m=s.m,cs=Object.values(D.snaps).find(q=>inflight(q).includes(m));$('dTitle').textContent=mtype(m);
+    el.innerHTML=`<div class="ih">${swatch(m.cat)}<span>${esc(nm(m.a))} to ${esc(nm(m.b))}</span></div>`+kv([['From',esc(m.a)],['To',esc(m.b)],['Sent','lc '+m.se.lc+', '+wall(m.se.t)],['Received',m.re?'lc '+m.re.lc+', '+wall(m.re.t):'never received'],['Delay',m.re?`${m.re.lc-m.se.lc} lc`+(m.se.t&&m.re.t?`, ${m.re.t-m.se.t} ms`:''):'–'],...(m.type==='TASK'?[['Boards',esc(m.fe?.f.count??m.fe?.f.boards??m.se.f.count??(m.cat==='wreq'?0:'?'))]]:m.se.f.count?[['Boards',esc(m.se.f.count)]]:[]),...(cs?[['Snapshot',`In flight across the cut of #${cs.id}, so it belongs to the state of channel ${esc(nm(m.a))} to ${esc(nm(m.b))}`]]:[])])+`<div class="raw">${esc(m.se.raw)}${m.re?'\n'+esc(m.re.raw):''}</div>`;return}
   if(s.kind==='ev'){const e=s.e;$('dTitle').textContent=e.msg;
     el.innerHTML=kv([['Node',esc(e.node)],['Level',esc(e.lvl||'–')],['Lamport time',e.lc],['Wall clock',wall(e.t)],...Object.entries(e.f).filter(([k])=>!['time','level','msg','node','lc'].includes(k)).map(([k,v])=>[k.replace(/#2/g,''),esc(Array.isArray(v)?v.join(', '):v)])])+`<div class="raw">${esc(e.raw)}</div><div class="acts"><button class="btn sm" id="inLog">Show in events</button></div>`;
     $('inLog').addEventListener('click',()=>showInLog(e));return}
