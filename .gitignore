@@ -4,3 +4,4 @@ logs/
 bin/
 .claude/
 CLAUDE.local.md
+deploy/topology.json
