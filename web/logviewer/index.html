@@ -320,13 +320,21 @@ function build(files){
   for(const e of evs){const t=e.f['node#2'];
     if(/^(STOP|LEFT)$/.test(e.msg)&&life[e.node]&&!life[e.node].end){life[e.node].end=e;life[e.node].why=e.msg==='LEFT'?'left':'stopped'}
     if((e.msg==='NODE_DOWN'||e.msg==='NODE_LEFT')&&life[t]&&!life[t].end){life[t].end=e;life[t].why=e.msg==='NODE_LEFT'?'left':'failed'}}
-  const leaders=evs.filter(e=>e.msg==='LEADER_ELECTED'),rollbacks=evs.filter(e=>e.msg==='ROLLBACK_START');
+  // A node started alone elects itself before it joins: that is not the system's leader.
+  const leaders=evs.filter(e=>e.msg==='LEADER_ELECTED'&&!(list(e.f.members).length===1&&evs.some(x=>x.msg==='JOINED'&&x.node===e.node&&x.i>e.i))),rollbacks=evs.filter(e=>e.msg==='ROLLBACK_START');
   const flags=[],snapE={};
   for(const s of Object.values(snaps)){const e=s.start||Object.values(s.saved).sort((p,r)=>p.i-r.i)[0];snapE[s.id]=e;if(e)flags.push({kind:'snap',id:s.id,e,label:'#'+s.id,col:'--mark'})}
-  for(const[n,l]of Object.entries(life))if(l.end)flags.push({kind:'ev',e:l.end,label:name(n)+(l.why==='left'?' left':' down'),col:l.why==='left'?'--faint':'--red',line:l.why!=='left',tip:`${n} ${l.why==='left'?'left the system':l.why==='stopped'?'stopped':'was declared dead'}`});
+  // One flag per membership action, every time it happens: kill, failure noticed, revive, leave, join.
+  const downSeen=new Set();
+  for(const e of evs){const t=e.f['node#2'],add=(who,label,col,line,tip)=>flags.push({kind:'ev',e,label:name(who)+' '+label,col,line,tip});
+    if(e.msg==='KILLED')add(e.node,'killed','--red',1,`${e.node} was killed: its messaging is cut, its API still runs`);
+    else if(e.msg==='NODE_DOWN'&&t&&!downSeen.has(t)){downSeen.add(t);add(t,'down','--red',1,`${t} declared dead by ${e.node}`)}
+    else if(e.msg==='REVIVED')add(e.node,'revived','--mark',0,`${e.node} revived: new incarnation, joins through ${e.f.via??'?'}`);
+    else if(e.msg==='LEAVE_START')add(e.node,'leaving','--gold',0,`${e.node} leaves: hands its boards over`);
+    else if(e.msg==='LEFT')add(e.node,'left','--gold',1,`${e.node} left the system; its process ends`);
+    else if(e.msg==='JOINED'){downSeen.delete(e.node);add(e.node,'joined','--mark',0,`${e.node} joined through the leader ${e.f.leader??''}`)}}
   for(const e of rollbacks)flags.push({kind:'ev',e,label:'rollback',col:'--ctl',line:1,tip:`Rollback to snapshot #${e.f.snapshot??'?'}, epoch ${e.f.epoch??'?'}`});
   for(const e of evs)if(e.msg==='COMPUTE_START'||e.msg==='COMPUTE_RESTARTED')flags.push({kind:'ev',e,label:e.msg==='COMPUTE_START'?'compute N='+(e.f.n??'?'):'restart',col:'--task',line:1,tip:e.msg==='COMPUTE_START'?`Computation ${e.f.compute??''} started on ${e.node}`:`No snapshot to roll back to: computation started again on ${e.node}`});
-  for(const e of evs)if(e.msg==='JOINED')flags.push({kind:'ev',e,label:name(e.node)+' joined',col:'--faint',tip:`${e.node} joined`});
   flags.sort((p,r)=>p.e.i-r.e.i);
   const maxLc=evs.reduce((m,e)=>Math.max(m,e.lc),1),ts=evs.map(e=>e.t).filter(Boolean),t0=ts.length?Math.min(...ts):0,t1=ts.length?Math.max(...ts):1;
   return{evs,nodes,name,multi,msgs,dbg,snaps,snapE,reports,life,leaders,rollbacks,flags,maxLc,t0,t1,files:files.length,per,bad,hasCol:evs.some(e=>e.node==='collector')}}
@@ -565,7 +573,7 @@ function topoState(Tm){const nb={},alive={};let leader='';
   for(const e of D.evs){if(X(e)>Tm)break;if(e.node==='collector')continue;const n=e.node,f=e.f;nb[n]??=new Set();
     if(e.msg==='START'){alive[n]=true;nb[n]=new Set(list(f.neighbors))}else if(e.msg==='TOPOLOGY')nb[n]=new Set(list(f.neighbors));
     else if(e.msg==='EDGE_ADDED')nb[n].add(f.with);else if(e.msg==='NEIGHBOR_DOWN')nb[n].delete(f['node#2']);else if(e.msg==='JOINED')alive[n]=true;
-    else if(e.msg==='LEADER_ELECTED')leader=n;else if(/^(STOP|LEFT)$/.test(e.msg))alive[n]=false;else if((e.msg==='NODE_DOWN'||e.msg==='NODE_LEFT')&&f['node#2'])alive[f['node#2']]=false}
+    else if(e.msg==='LEADER_ELECTED'&&D.leaders.includes(e))leader=n;else if(/^(STOP|LEFT)$/.test(e.msg))alive[n]=false;else if((e.msg==='NODE_DOWN'||e.msg==='NODE_LEFT')&&f['node#2'])alive[f['node#2']]=false}
   return{nb,alive,leader}}
 function topo(hoverOnly){if(!D)return;if(hoverOnly&&S.hover==null)return;
   const st=selT(),Tm=S.hover!=null?S.hover:st!=null?st:dom().b,why=S.hover!=null?'at the cursor':st!=null?'at the selection':'at the end';
