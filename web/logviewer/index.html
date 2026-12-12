@@ -325,6 +325,7 @@ function build(files){
   for(const s of Object.values(snaps)){const e=s.start||Object.values(s.saved).sort((p,r)=>p.i-r.i)[0];snapE[s.id]=e;if(e)flags.push({kind:'snap',id:s.id,e,label:'#'+s.id,col:'--mark'})}
   for(const[n,l]of Object.entries(life))if(l.end)flags.push({kind:'ev',e:l.end,label:name(n)+(l.why==='left'?' left':' down'),col:l.why==='left'?'--faint':'--red',line:l.why!=='left',tip:`${n} ${l.why==='left'?'left the system':l.why==='stopped'?'stopped':'was declared dead'}`});
   for(const e of rollbacks)flags.push({kind:'ev',e,label:'rollback',col:'--ctl',line:1,tip:`Rollback to snapshot #${e.f.snapshot??'?'}, epoch ${e.f.epoch??'?'}`});
+  for(const e of evs)if(e.msg==='COMPUTE_START'||e.msg==='COMPUTE_RESTARTED')flags.push({kind:'ev',e,label:e.msg==='COMPUTE_START'?'compute N='+(e.f.n??'?'):'restart',col:'--task',line:1,tip:e.msg==='COMPUTE_START'?`Computation ${e.f.compute??''} started on ${e.node}`:`No snapshot to roll back to: computation started again on ${e.node}`});
   for(const e of evs)if(e.msg==='JOINED')flags.push({kind:'ev',e,label:name(e.node)+' joined',col:'--faint',tip:`${e.node} joined`});
   flags.sort((p,r)=>p.e.i-r.e.i);
   const maxLc=evs.reduce((m,e)=>Math.max(m,e.lc),1),ts=evs.map(e=>e.t).filter(Boolean),t0=ts.length?Math.min(...ts):0,t1=ts.length?Math.max(...ts):1;
