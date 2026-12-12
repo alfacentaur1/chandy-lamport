@@ -32,6 +32,8 @@ machine and stays the setup for local development. Everything here uses
 | VM3 | 192.168.64.4 | `rabbit3` | `192.168.64.4:8083`, `192.168.64.4:8085` | collector |
 | Mac | 192.168.64.1 | — | — | scripts, curl, the log folder `~/chandy-logs` |
 
+A drawing of this layout (Mermaid and ASCII): `deploy/TOPOLOGY.md`.
+
 `192.168.64.x` is the network of UTM's "Shared Network" and usually of
 Multipass on macOS; the Mac is `.1`. `deploy/topology-3vm.json` has these
 addresses: a ring `8081 – 8082 – 8083 – 8084 – 8085 – 8081` in which every
