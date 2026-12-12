@@ -45,8 +45,9 @@ func (s *Server) routes() []route {
 		// Node state.
 		{"GET /status", s.status},
 
-		// Computation.
+		// Computation. /startWork is the name the assignment's FAQ uses.
 		{"POST /compute", s.compute},
+		{"POST /startWork", s.compute},
 
 		// Snapshot.
 		{"POST /snapshot", s.snapshot},
@@ -114,6 +115,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 // answer carries the computation's ID, the Lamport timestamp of its start.
 //
 //	POST /compute?n=8
+//	POST /startWork?n=8 (the same)
 func (s *Server) compute(w http.ResponseWriter, r *http.Request) {
 	size, err := intParam(r, "n")
 	if err != nil {

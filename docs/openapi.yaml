@@ -100,69 +100,35 @@ paths:
         timestamp (clock, then node ID) and drops the other.
       operationId: startCompute
       parameters:
-        - name: n
-          in: query
-          required: true
-          description: Board size.
-          schema:
-            type: integer
-            minimum: 1
-          example: 8
+        - $ref: "#/components/parameters/BoardSize"
       responses:
         "200":
-          description: The computation started.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [started, n, compute]
-                properties:
-                  started:
-                    type: boolean
-                    const: true
-                  n:
-                    type: integer
-                    description: The board size.
-                  compute:
-                    $ref: "#/components/schemas/Compute"
-              example:
-                started: true
-                n: 8
-                compute: {clock: 17, node: "10.0.0.7:8081", n: 8}
+          $ref: "#/components/responses/ComputeStarted"
         "400":
-          description: n is missing or not a positive integer.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-              example:
-                error:
-                  code: BAD_REQUEST
-                  message: query parameter n must be a positive integer
+          $ref: "#/components/responses/ComputeBadN"
         "409":
-          description: |
-            A computation is running (COMPUTE_RUNNING), the node is still
-            joining and does not know the system yet (JOINING), it is
-            leaving, or it is killed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-              examples:
-                COMPUTE_RUNNING:
-                  value:
-                    error:
-                      code: COMPUTE_RUNNING
-                      message: computation already running
-                JOINING:
-                  value:
-                    error:
-                      code: JOINING
-                      message: node is joining, try again after it joined
-                LEAVING:
-                  $ref: "#/components/examples/Leaving"
-                KILLED:
-                  $ref: "#/components/examples/Killed"
+          $ref: "#/components/responses/ComputeRefused"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/NodeStopped"
+
+  /startWork:
+    post:
+      summary: Start the n-queens computation (alias of POST /compute)
+      description: |
+        The same as POST /compute, under the name the assignment's FAQ
+        uses: the same handler, parameters and answers.
+      operationId: startWork
+      parameters:
+        - $ref: "#/components/parameters/BoardSize"
+      responses:
+        "200":
+          $ref: "#/components/responses/ComputeStarted"
+        "400":
+          $ref: "#/components/responses/ComputeBadN"
+        "409":
+          $ref: "#/components/responses/ComputeRefused"
         "500":
           $ref: "#/components/responses/Internal"
         "503":
@@ -579,6 +545,15 @@ paths:
 
 components:
   parameters:
+    BoardSize:
+      name: n
+      in: query
+      required: true
+      description: Board size.
+      schema:
+        type: integer
+        minimum: 1
+      example: 8
     ViaRequired:
       name: via
       in: query
@@ -859,6 +834,60 @@ components:
           message: node is leaving
 
   responses:
+    ComputeStarted:
+      description: The computation started.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [started, n, compute]
+            properties:
+              started:
+                type: boolean
+                const: true
+              n:
+                type: integer
+                description: The board size.
+              compute:
+                $ref: "#/components/schemas/Compute"
+          example:
+            started: true
+            n: 8
+            compute: {clock: 17, node: "10.0.0.7:8081", n: 8}
+    ComputeBadN:
+      description: n is missing or not a positive integer.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: BAD_REQUEST
+              message: query parameter n must be a positive integer
+    ComputeRefused:
+      description: |
+        A computation is running (COMPUTE_RUNNING), the node is still
+        joining and does not know the system yet (JOINING), it is
+        leaving, or it is killed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            COMPUTE_RUNNING:
+              value:
+                error:
+                  code: COMPUTE_RUNNING
+                  message: computation already running
+            JOINING:
+              value:
+                error:
+                  code: JOINING
+                  message: node is joining, try again after it joined
+            LEAVING:
+              $ref: "#/components/examples/Leaving"
+            KILLED:
+              $ref: "#/components/examples/Killed"
     Internal:
       description: Unexpected error or a panic in the handler; the details are only in the node's log.
       content:

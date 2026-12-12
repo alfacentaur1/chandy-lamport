@@ -205,7 +205,8 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
   | `connected` | The transport reaches RabbitMQ (section 5, "Losing the connection"). |
   | `delays` | `{"send":"0s","recv":"0s","jitter":"0s"}` |
 
-**`POST /compute?n=<int>`** (`server.go`)
+**`POST /compute?n=<int>`**, alias **`POST /startWork?n=<int>`** (`server.go`)
+- `/startWork` is the name used in the assignment's FAQ: the same handler, parameters and answers (`TestStartWorkAlias`; in `docs/openapi.yaml` both share the components `BoardSize`, `ComputeStarted`, `ComputeBadN`, `ComputeRefused`).
 - Works on any node, also during an election.
 - Success: 200 `{"started":true,"n":8,"compute":{"clock":17,"node":"<this id>","n":8}}`; `compute` is the ID of the new computation (section 6).
 - Errors:

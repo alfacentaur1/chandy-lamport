@@ -144,6 +144,18 @@ func TestCompute(t *testing.T) {
 	})
 }
 
+// POST /startWork is an alias of /compute: the same answers.
+func TestStartWorkAlias(t *testing.T) {
+	env := newTestEnv(t)
+	run(t, env.srv, []request{
+		{"POST", "/startWork", 400, "BAD_REQUEST"},
+		{"POST", "/startWork?n=8", 200, ""},
+		{"POST", "/startWork?n=8", 409, "COMPUTE_RUNNING"},
+		{"POST", "/compute?n=8", 409, "COMPUTE_RUNNING"},
+		{"GET", "/startWork?n=8", 404, "NOT_FOUND"},
+	})
+}
+
 // postErr sends POST path and returns the status and the error body.
 func postErr(t *testing.T, srv *httptest.Server, path string) (int, errorDetail) {
 	t.Helper()
