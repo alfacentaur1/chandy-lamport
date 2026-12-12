@@ -43,7 +43,9 @@ func (n *Node) kill() error {
 	if err := n.tr.StopConsuming(n.ID); err != nil {
 		n.log.Error("KILL stop consuming failed", "lc", n.clock.Now(), "err", err)
 	}
-	n.log.Info("KILLED", "lc", n.clock.Tick(), "leader", n.mem.leader, "neighbors", n.neighborList())
+	// What it holds is lost to the others until the rollback after its failure.
+	n.log.Info("KILLED", "lc", n.clock.Tick(), "leader", n.mem.leader, "neighbors", n.neighborList(),
+		"pending", len(n.app.Pending), "solutions", n.app.Solutions)
 	return nil
 }
 
@@ -72,6 +74,7 @@ func (n *Node) revive(via string) (string, error) {
 		return "", ErrNoVia
 	}
 
+	n.log.Info("REVIVE_START", "lc", n.clock.Tick(), "via", via, "inc", n.inc)
 	n.purgeQueue() // sent to the old incarnation, before consuming again
 	msgs, err := n.tr.Consume(n.ID)
 	if err != nil {
@@ -79,8 +82,12 @@ func (n *Node) revive(via string) (string, error) {
 	}
 	n.killed = false
 	n.msgs = msgs
+	oldInc, pending, solutions := n.inc, len(n.app.Pending), n.app.Solutions
 	n.newIncarnation()
-	n.log.Info("REVIVED", "lc", n.clock.Tick(), "via", via, "inc", n.inc)
+	// The old state is dropped: its boards were given to the others by the
+	// rollback after the failure, so keeping them would count them twice.
+	n.log.Info("REVIVED", "lc", n.clock.Tick(), "via", via, "inc", n.inc, "oldInc", oldInc,
+		"droppedPending", pending, "droppedSolutions", solutions)
 	n.clearState()
 	if _, err := n.startJoin(via); err != nil {
 		return "", err // cannot happen: the node is alone now
