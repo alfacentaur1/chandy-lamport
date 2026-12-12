@@ -7,7 +7,7 @@ set -euo pipefail
 demo_begin "14 concurrent start" "What if two nodes start at once? What are the Lamport clocks used for?"
 require_healthy
 B=${IDS[1]} C=${IDS[3]}
-trap 'for x in "$B" "$C"; do api POST "$x" "/setDelay?send=0s&recv=0s&jitter=0s" >/dev/null; done; demo_end' EXIT
+DEMO_CLEANUP='for x in "$B" "$C"; do api POST "$x" "/setDelay?send=0s&recv=0s&jitter=0s" >/dev/null; done'
 say "$B and $C send with 1000 ms delay: neither hears of the other's start in time"
 api POST "$B" "/setDelay?send=1000ms" >/dev/null
 api POST "$C" "/setDelay?send=1000ms" >/dev/null

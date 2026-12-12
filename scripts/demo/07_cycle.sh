@@ -6,6 +6,11 @@ set -euo pipefail
 . "$(dirname "$0")/lib_demo.sh"
 demo_begin "07 cycle of work on the triangle" "Can work go round in a cycle? Why does it do no harm?"
 require_healthy
+for p in "${IDS[0]} ${IDS[1]}" "${IDS[1]} ${IDS[2]}" "${IDS[0]} ${IDS[2]}"; do
+  read -r a b <<<"$p"
+  neighbors_line "$a" | grep -q "$(re "$b")" ||
+    die "$a and $b are no longer neighbors (a join or repair changed the graph): scripts/demo/99_reset.sh --hard"
+done
 say "the triangle of the graph: ${IDS[0]} - ${IDS[1]} - ${IDS[2]} (the chord makes it)"
 rc=0
 # N=7 and no delay: with N=6 only 6-7 TASKs moved in the whole graph, too

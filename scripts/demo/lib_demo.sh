@@ -15,6 +15,13 @@
 #   NODE_FLAGS     flags of nodes started again, default -v
 #   DEMO_TIMEOUT   seconds per wait, default 90
 #   LOG_DIR        as in lib.sh; NO_COLOR=1 turns the colours off
+#
+# On three VMs (scripts/vm/up.sh): source .vm/demo.env first. It sets
+# DEMO_IDS to the VMs' addresses, DEMO_TOPOLOGY, LOG_DIR (the shared
+# folder), SSH and SSH_USER (ssh to the VMs) and DEMO_VMS (VM name =
+# address, for multipass). With a node ID that is not on this machine the
+# scenarios run in VM mode: brokers and nodes are started and stopped
+# over ssh, in ~/chandy-lamport (REMOTE_DIR) of every VM.
 # shellcheck shell=bash
 
 . "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
@@ -55,9 +62,15 @@ demo_begin() {
   mark_logs
 }
 
+# DEMO_CLEANUP: commands a scenario wants run at its end (undo a delay,
+# unfreeze, start a broker). demo_end runs them after it took the exit
+# status, so a cleanup that succeeds cannot turn a FAIL into a PASS.
+DEMO_CLEANUP=""
+
 demo_end() {
   local rc=$? dt=$((SECONDS - DEMO_T0))
   trap - EXIT
+  if [ -n "$DEMO_CLEANUP" ]; then eval "$DEMO_CLEANUP" >/dev/null 2>&1 || true; fi
   if [ "$rc" -eq 0 ] && [ "$DEMO_FAILS" -eq 0 ]; then
     printf '\n%s%sPASS%s  %s  (%ds)\n' "$CB" "$CGRN" "$C0" "$DEMO_TITLE" "$dt"
   else
@@ -236,12 +249,188 @@ show_neighbors() {
   for n in $(live_nodes); do info "$n → $(neighbors_line "$n")"; done
 }
 
-# restore makes the system whole again: unfreezes frozen local nodes,
-# sets every delay back to 0, revives killed nodes and starts missing
-# ones with -join, then waits until it is healthy.
+# --- machines: this one (docker compose, scripts/run.sh) or the VMs (ssh) ---
+
+REMOTE_DIR=${REMOTE_DIR:-chandy-lamport}
+DEMO_VM=""
+for _n in "${IDS[@]}"; do is_local_host "${_n%:*}" || DEMO_VM=1; done
+
+# hosts prints the machines of IDS, each once, in the order of IDS.
+hosts() { printf '%s\n' "${IDS[@]%:*}" | awk '!seen[$0]++'; }
+
+# on_host HOST COMMAND runs COMMAND on HOST over ssh.
+on_host() {
+  local NODE_AT=${SSH_USER:+$SSH_USER@}$1
+  shift
+  remote "$@"
+}
+
+# rmq_on HOST ARGS... runs docker compose of the broker of HOST.
+rmq_on() {
+  local h=$1
+  shift
+  on_host "$h" "cd $REMOTE_DIR && docker compose -f deploy/rabbitmq/compose-node.yml --env-file .env $*"
+}
+
+# local_docker makes sure the Docker of this machine answers; on a Mac
+# with Colima it starts Colima.
+local_docker() {
+  docker info >/dev/null 2>&1 && return 0
+  if command -v colima >/dev/null; then
+    info "Docker does not answer: colima start"
+    colima start >/dev/null 2>&1 || die "colima start failed"
+  fi
+  docker info >/dev/null 2>&1 || die "Docker does not run on this machine (Colima or Docker Desktop)"
+}
+
+# brokers_ok COUNT succeeds when COUNT brokers run (in one cluster).
+brokers_ok() {
+  local h
+  if [ -z "$DEMO_VM" ]; then
+    [ "$(docker compose ps --format '{{.Health}}' 2>/dev/null | grep -c '^healthy$')" -ge "$1" ]
+    return
+  fi
+  for h in $(hosts); do
+    # the first broker that answers tells how many brokers run
+    [ "$(rmq_on "$h" exec -T rabbit rabbitmq-diagnostics -q cluster_status --formatter json 2>/dev/null |
+      grep -o '"running_nodes":\[[^]]*\]' | grep -o 'rabbit@' | wc -l)" -ge "$1" ] && return 0
+  done
+  return 1
+}
+
+# brokers_up starts every broker that is not running.
+brokers_up() {
+  local h
+  if [ -z "$DEMO_VM" ]; then
+    local_docker
+    docker compose up -d rabbit1 rabbit2 rabbit3 >/dev/null 2>&1 || true
+    return 0
+  fi
+  for h in $(hosts); do rmq_on "$h" up -d >/dev/null 2>&1 || true; done
+}
+
+# broker_stop / broker_start stop and start the first broker (rabbit1);
+# DEMO_BROKER_STOP / DEMO_BROKER_START replace them.
+broker_stop() {
+  if [ -n "${DEMO_BROKER_STOP:-}" ]; then sh -c "$DEMO_BROKER_STOP"
+  elif [ -n "$DEMO_VM" ]; then rmq_on "$(hosts | head -n 1)" stop rabbit
+  else docker compose stop rabbit1; fi >/dev/null 2>&1
+}
+broker_start() {
+  if [ -n "${DEMO_BROKER_START:-}" ]; then sh -c "$DEMO_BROKER_START"
+  elif [ -n "$DEMO_VM" ]; then rmq_on "$(hosts | head -n 1)" up -d
+  else docker compose start rabbit1; fi >/dev/null 2>&1
+}
+
+# rmqctl ARGS... runs rabbitmqctl on the first broker.
+rmqctl() {
+  if [ -n "$DEMO_VM" ]; then
+    rmq_on "$(hosts | head -n 1)" exec -T rabbit rabbitmqctl "$@"
+  else
+    docker compose exec -T rabbit1 rabbitmqctl "$@"
+  fi
+}
+
+# purge_queues empties the queues of the nodes. A fresh start must not
+# read what an earlier run left there (e.g. NODE_DOWN of nodes that were
+# not running yet).
+purge_queues() {
+  # Asked broker by broker (--local: the queues it leads): a list_queues
+  # over the whole cluster can wait out its 60 s timeout.
+  local script='n=0; for b in rabbit1 rabbit2 rabbit3; do for q in $(rabbitmqctl -q -n rabbit@$b list_queues --local --no-table-headers name 2>/dev/null | grep "^node\."); do rabbitmqctl -q -n rabbit@$b purge_queue "$q" && n=$((n+1)); done; done; echo $n'
+  local n
+  if [ -n "$DEMO_VM" ]; then
+    n=$(rmq_on "$(hosts | head -n 1)" exec -T rabbit sh -c "$(printf '%q' "$script")" 2>/dev/null | tail -n 1)
+  else
+    n=$(docker compose exec -T rabbit1 sh -c "$script" 2>/dev/null | tail -n 1)
+  fi
+  info "${n:-0} node queues purged"
+}
+
+# stop_nodes ends every node and the collector: the processes of
+# scripts/run.sh here, or every bin/node and bin/collector on the VMs.
+stop_nodes() {
+  local h
+  if [ -s logs/pids ]; then
+    kill $(cat logs/pids) 2>/dev/null || true
+    rm -f logs/pids
+  fi
+  if [ -n "$DEMO_VM" ]; then
+    for h in $(hosts); do on_host "$h" "pkill -f 'bin/(node|collector) ' || true" || true; done
+  fi
+  sleep 1
+}
+
+# start_system starts the collector and every node of DEMO_TOPOLOGY with
+# NODE_FLAGS: here with scripts/run.sh, or each node on its VM over ssh
+# and the collector on the VM of the last node.
+start_system() {
+  local n h env
+  if [ -z "$DEMO_VM" ]; then
+    scripts/run.sh -v "$DEMO_TOPOLOGY" | grep '^started' | sed 's/^/   /'
+    return
+  fi
+    # { … & } puts only the program in the background: with "a && b &" the
+  # whole list would be, and ssh would wait for it to end.
+  env="cd $REMOTE_DIR && set -a && . ./.env && set +a && mkdir -p logs && export STEP_INTERVAL=$STEP_INTERVAL &&"
+  for n in "${IDS[@]}"; do
+    on_host "${n%:*}" "$env { nohup bin/node ${NODE_FLAGS:-} -id '$n' -topology '$DEMO_TOPOLOGY' >>logs/${n//:/_}.out 2>&1 </dev/null & }" ||
+      die "cannot start $n over ssh (scripts/vm/up.sh sets the VMs up)"
+    info "started $n on ${n%:*}"
+  done
+  h=${IDS[-1]%:*}
+  on_host "$h" "$env { nohup bin/collector -v -topology '$DEMO_TOPOLOGY' >>logs/collector.out 2>&1 </dev/null & }"
+  info "started the collector on $h"
+}
+
+# vm_of HOST prints the multipass name of the VM with address HOST.
+vm_of() {
+  local p
+  for p in ${DEMO_VMS:-}; do [ "${p#*=}" = "$1" ] && echo "${p%%=*}"; done
+  return 0
+}
+
+# fix_mount VM HOST makes sure the shared log folder is mounted in VM.
+# After a power off Multipass may list the mount while it is gone in the
+# VM, and its sshfs process cannot be stopped: a clean restart of the VM
+# mounts it again.
+fix_mount() {
+  on_host "$2" "mountpoint -q /mnt/chandy-logs" 2>/dev/null && return 0
+  multipass umount "$1:/mnt/chandy-logs" </dev/null >/dev/null 2>&1 || true
+  multipass mount "$LOG_DIR" "$1:/mnt/chandy-logs" </dev/null >/dev/null 2>&1 || true
+  on_host "$2" "mountpoint -q /mnt/chandy-logs" 2>/dev/null && return 0
+  info "multipass restart $1 (the log folder was not mounted)"
+  multipass restart "$1" </dev/null >/dev/null 2>&1 || true
+  wait_until "ssh to $1" on_host "$2" true >/dev/null
+  on_host "$2" "mountpoint -q /mnt/chandy-logs" || die "/mnt/chandy-logs is not mounted in $1"
+}
+
+# vms_up starts every VM of DEMO_VMS that is not running and waits for ssh.
+vms_up() {
+  local p
+  [ -n "${DEMO_VMS:-}" ] && command -v multipass >/dev/null || return 0
+  for p in $DEMO_VMS; do
+    if ! multipass info "${p%%=*}" 2>/dev/null | grep -q '^State: *Running'; then
+      info "multipass start ${p%%=*}"
+      multipass start "${p%%=*}" >/dev/null
+      wait_until "ssh to ${p%%=*}" on_host "${p#*=}" true >/dev/null
+    fi
+    fix_mount "${p%%=*}" "${p#*=}"
+  done
+}
+
+# restore makes the system whole again: unfreezes frozen nodes, sets
+# every delay back to 0, revives killed nodes and starts missing ones
+# with -join, then waits until it is healthy. On the VMs it also starts
+# stopped VMs and brokers.
 restore() {
-  local n l
+  local n l h
   pkill -CONT -f 'bin/node' 2>/dev/null || true
+  if [ -n "$DEMO_VM" ]; then
+    vms_up
+    brokers_up
+    for h in $(hosts); do on_host "$h" "pkill -CONT -f 'bin/node ' || true" >/dev/null 2>&1 || true; done
+  fi
   for n in "${IDS[@]}"; do
     alive "$n" && api POST "$n" "/setDelay?send=0s&recv=0s&jitter=0s" >/dev/null || true
   done

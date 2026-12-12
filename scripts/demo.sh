@@ -39,7 +39,10 @@ case ${1:-} in
       n=$(basename "$f" .sh)
       [ "${n%%_*}" = 99 ] && continue
       start=$SECONDS
-      if "$f"; then r=PASS; else r=FAIL; fi
+      # 00 on a fresh system: the graph of DEMO_TOPOLOGY again (an earlier
+      # join or repair changes the edges, and 07 needs its triangle)
+      if [ "${n%%_*}" = 00 ]; then args=(--hard); f=$dir/99_reset.sh; else args=(); fi
+      if "$f" "${args[@]}"; then r=PASS; else r=FAIL; fi
       results+=("$(printf '%-18s %-5s %4ss' "$n" "$r" $((SECONDS - start)))")
       [ $r = PASS ] || "$dir/99_reset.sh" >/dev/null 2>&1
     done

@@ -57,8 +57,10 @@ need_nodes() {
 
 # api METHOD NODE PATH prints the response body and the HTTP status on
 # the last line.
+# A node on a machine that is down does not answer at all: the timeouts
+# keep the scripts going (CURL_TIMEOUT seconds per request, default 20).
 api() {
-  curl -s -X "$1" -w '\n%{http_code}' "http://$2$3" || printf '\n000'
+  curl -s --connect-timeout 3 --max-time "${CURL_TIMEOUT:-20}" -X "$1" -w '\n%{http_code}' "http://$2$3" || printf '\n000'
 }
 
 # call METHOD NODE PATH shows the request and its answer, and returns
@@ -72,7 +74,7 @@ call() {
 }
 
 # get NODE PATH prints the body of GET PATH (empty if the node does not answer).
-get() { curl -s "http://$1$2" || true; }
+get() { curl -s --connect-timeout 3 --max-time 5 "http://$1$2" || true; }
 
 # field NAME prints the first value of "NAME": from the JSON on stdin.
 field() { grep -o "\"$1\":[^,}]*" | head -n 1 | cut -d: -f2- | tr -d '"'; }
@@ -240,7 +242,7 @@ start_node() {
   local dir=${REMOTE_DIR:-chandy-lamport}
   # nohup and no open descriptors: ssh returns while the node runs on.
   if ! remote "cd $dir && set -a && . ./.env && set +a && mkdir -p logs &&
-      nohup bin/node ${NODE_FLAGS:-} -id '$id' -join '$via' >>logs/$name.out 2>&1 </dev/null & echo \$!"; then
+      { ${STEP_INTERVAL:+STEP_INTERVAL=$STEP_INTERVAL} nohup bin/node ${NODE_FLAGS:-} -id '$id' -join '$via' >>logs/$name.out 2>&1 </dev/null & echo \$!; }"; then
     die "cannot start $id on $NODE_AT over ssh.
 Either run this script on the machine of $id, or set up ssh without a password:
   ssh-copy-id <user>@$host        # once

@@ -8,7 +8,8 @@ demo_begin "99 reset to 5 healthy nodes" "-"
 
 if [ "${1:-}" != "--hard" ]; then
   say "repair in place"
-  docker compose start rabbit1 rabbit2 rabbit3 >/dev/null 2>&1 || true
+  [ -z "$DEMO_VM" ] || vms_up
+  brokers_up
   rm -f "$DEMO_STATE"
   # restore waits until the system is healthy, which includes the end of
   # a running computation.
@@ -20,5 +21,5 @@ if [ "${1:-}" != "--hard" ]; then
   info "repair failed: starting anew"
 fi
 say "start anew"
-[ -s logs/pids ] && { kill $(cat logs/pids) 2>/dev/null || true; rm -f logs/pids; sleep 1; }
+stop_nodes
 "$(dirname "$0")/00_start.sh"

@@ -8,7 +8,7 @@ demo_begin "06 setDelay 1000 ms, boards in a channel" "How are delays set, what 
 require_healthy
 SLOW=${IDS[0]}
 SNAP=${IDS[3]}
-trap 'api POST "$SLOW" "/setDelay?send=0s&recv=0s&jitter=0s" >/dev/null; demo_end' EXIT
+DEMO_CLEANUP='api POST "$SLOW" "/setDelay?send=0s&recv=0s&jitter=0s" >/dev/null'
 call POST "$SLOW" "/setDelay?send=1000ms&recv=0s&jitter=0s" || die "setDelay failed"
 compute_on "$SLOW" 7
 say "each snapshot starts right after $SLOW sent a TASK: it is on the way for a second"

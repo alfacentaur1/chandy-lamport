@@ -13,7 +13,7 @@ id=$(snapshot_now "${IDS[1]}")
 node_pid "$V"
 say "SIGSTOP $V (pid $NODE_PID on ${NODE_AT:-this machine})"
 signal_node STOP
-trap 'signal_node CONT 2>/dev/null || true; demo_end' EXIT
+DEMO_CLEANUP='signal_node CONT 2>/dev/null || true'
 wait_until "NODE_DOWN of $V and a rollback" has_log "msg=ROLLBACK_APPLIED"
 say "SIGCONT: $V goes on with its old state"
 signal_node CONT
