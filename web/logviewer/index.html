@@ -307,6 +307,7 @@ function build(files){
   for(const e of evs){const f=e.f;
     if(dbg){if(e.msg==='SEND')snd.push({a:e.node,b:f.to,type:f.type,e});else if(e.msg==='RECV')rcv.push({a:f.from,b:e.node,type:f.type,e})}
     else if(/^(MARK|TASK)_SENT$/.test(e.msg))snd.push({a:e.node,b:f.to,type:e.msg.slice(0,4),e});
+    else if(/^(WORK_HANDED_OVER|TASK_FORWARDED)$/.test(e.msg)&&f.to)snd.push({a:e.node,b:f.to,type:'TASK',e}); // a leaving node hands its boards over in a TASK
     else if(/^(MARK|TASK)_RECV$/.test(e.msg))rcv.push({a:f.from,b:e.node,type:e.msg.slice(0,4),e})}
   // With -v every message carries the sender's incarnation and number: pair SEND and RECV by them (a lost or
   // dropped message would shift a pairing by order). Without them, pair in order per channel and type.
@@ -318,10 +319,14 @@ function build(files){
     else if(e.msg==='RECORDED')s.recorded.push(e);else if(e.msg==='SNAPSHOT_START')s.start=e;else if(e.msg==='SNAPSHOT_REPORT')reports[id]=e.f}
   for(const id of Object.keys(snaps))if(!Object.keys(snaps[id].saved).length&&!snaps[id].start)delete snaps[id];
   const life={};
-  for(const n of nodes){const own=evs.filter(e=>e.node===n);life[n]={first:own[0],last:own.at(-1),end:null,why:'',count:own.length}}
-  for(const e of evs){const t=e.f['node#2'];
-    if(/^(STOP|LEFT)$/.test(e.msg)&&life[e.node]&&!life[e.node].end){life[e.node].end=e;life[e.node].why=e.msg==='LEFT'?'left':'stopped'}
-    if((e.msg==='NODE_DOWN'||e.msg==='NODE_LEFT')&&life[t]&&!life[t].end){life[t].end=e;life[t].why=e.msg==='NODE_LEFT'?'left':'failed'}}
+  // Every time a node is out (failed, left, stopped) until it joins again: outs = [{down, why, up}].
+  // end/why: the node is out at the end of the logs (its last out has no up).
+  for(const n of nodes){const own=evs.filter(e=>e.node===n);life[n]={first:own[0],last:own.at(-1),end:null,why:'',count:own.length,outs:[]}}
+  for(const e of evs){const t=e.f['node#2'],open=l=>l&&l.outs.length&&!l.outs.at(-1).up,out=(l,why)=>{if(l&&!open(l))l.outs.push({down:e,why,up:null})};
+    if(/^(STOP|LEFT)$/.test(e.msg))out(life[e.node],e.msg==='LEFT'?'left':'stopped');
+    else if((e.msg==='NODE_DOWN'||e.msg==='NODE_LEFT')&&t)out(life[t],e.msg==='NODE_LEFT'?'left':'failed');
+    else if(e.msg==='JOINED'&&open(life[e.node]))life[e.node].outs.at(-1).up=e}
+  for(const l of Object.values(life)){const o=l.outs.at(-1);if(o&&!o.up){l.end=o.down;l.why=o.why}}
   // A node started alone elects itself before it joins: that is not the system's leader.
   const leaders=evs.filter(e=>e.msg==='LEADER_ELECTED'&&!(list(e.f.members).length===1&&evs.some(x=>x.msg==='JOINED'&&x.node===e.node&&x.i>e.i))),rollbacks=evs.filter(e=>e.msg==='ROLLBACK_START');
   const flags=[],snapE={};
@@ -345,6 +350,7 @@ function build(files){
 const X=e=>S.mode==='lc'?e.lc:e.t;
 const dom=()=>S.mode==='lc'?{a:0,b:D.maxLc+1}:{a:D.t0-(D.t1-D.t0)*.01,b:D.t1+(D.t1-D.t0)*.01+1};
 const fmtT=v=>S.mode==='lc'?String(Math.round(v)):'+'+((v-D.t0)/1000).toFixed((S.view.b-S.view.a)<5000?2:1)+' s';
+const at=v=>S.mode==='lc'?'lc '+Math.round(v):fmtT(v); // a point on the axis, in words
 const fmtD=d=>S.mode==='lc'?`${d>=0?'+':'−'}${Math.abs(Math.round(d))}`:`${d>=0?'+':'−'}${(Math.abs(d)/1000).toFixed(2)} s`;
 function setView(a,b){const w=Math.max(S.mode==='lc'?3:20,b-a);S.view={a,b:a+w};draw();overview();rangeLabel()}
 let anim=0;
@@ -357,7 +363,7 @@ const snapT=id=>{const v=Object.values(D.snaps[id]?.saved||{}).map(X);return v.l
 
 /* ---------- load ---------- */
 function load(files,opt={}){
-  D=build(files);nm=D.name;S.focus='';S.sel=null;S.snap=null;S.hover=null;S.pin=null;laneKey='';
+  D=build(files);nm=D.name;D.flags.sort((p,r)=>X(p.e)-X(r.e)||p.e.i-r.e.i);S.focus='';S.sel=null;S.snap=null;S.hover=null;S.pin=null;laneKey='';
   document.documentElement.style.setProperty('--nc',D.multi?'11.5em':'6.2em');
   $('dset').textContent=opt.label||(files.length===1?files[0][0]+'.log':`${files.length} log files`);
   $('status').textContent=opt.note||`${D.evs.length.toLocaleString('en')} lines`;
@@ -391,8 +397,7 @@ function verdict(){
   else if(last)h=`Still running: ${last.solutions} of ${last.total} solutions counted at snapshot #${last.snapshot}`+(tot.size>1?', and the totals differ':'');
   else h=`${D.nodes.length} nodes, no snapshot report in these logs`;
   const p=[`${D.nodes.length} nodes`+(D.leaders.length?`, leader ${nm(D.leaders.at(-1).node)}`:'')];
-  const gone=D.nodes.filter(n=>D.life[n].end);
-  for(const n of gone){const l=D.life[n];p.push(`${nm(n)} ${l.why==='left'?'left':'failed'} at lc ${l.end.lc}`)}
+  for(const n of D.nodes)for(const o of D.life[n].outs)p.push(`${nm(n)} ${o.why==='left'?'left':o.why==='stopped'?'stopped':'failed'} at ${at(X(o.down))}`+(o.up?`, back at ${at(X(o.up))}`:''));
   if(D.rollbacks.length)p.push(`rolled back to snapshot #${D.rollbacks.at(-1).f.snapshot??'?'}`);
   $('verdict').textContent=h;$('sub').textContent=p.join(', ').replace(/^./,c=>c.toUpperCase())}
 
@@ -402,7 +407,7 @@ function chips(){const cnt={};for(const m of D.msgs)cnt[m.cat]=(cnt[m.cat]||0)+1
   $('chips').innerHTML=CATS.map(([k,l,t])=>`<button class="chip" data-c="${k}" aria-pressed="${!!S.show[k]}" title="${esc(t)}">${swatch(k)}${l}<em>${(cnt[k]||0).toLocaleString('en')}</em></button>`).join('')}
 $('chips').addEventListener('click',e=>{const b=e.target.closest('.chip');if(!b)return;const k=b.dataset.c;S.show[k]=S.show[k]?0:1;b.setAttribute('aria-pressed',!!S.show[k]);keep();draw()});
 $('mk').checked=S.markers;$('mk').addEventListener('change',()=>{S.markers=$('mk').checked;keep();draw()});
-function setMode(m){if(!D||S.mode===m)return;const a=S.view.a,b=S.view.b,old=S.mode;S.mode=m;S.pin=null;$('mLc').setAttribute('aria-pressed',m==='lc');$('mWall').setAttribute('aria-pressed',m==='wall');
+function setMode(m){if(!D||S.mode===m)return;const a=S.view.a,b=S.view.b,old=S.mode;S.mode=m;S.pin=null;D.flags.sort((p,r)=>X(p.e)-X(r.e)||p.e.i-r.e.i);$('mLc').setAttribute('aria-pressed',m==='lc');$('mWall').setAttribute('aria-pressed',m==='wall');
   const inR=D.evs.filter(e=>{const v=old==='lc'?e.lc:e.t;return v>=a&&v<=b}).map(X),d=dom();S.view=inR.length>1?{a:Math.min(...inR),b:Math.max(...inR)+1}:{a:d.a,b:d.b};keep();draw();overview();rangeLabel();topo()}
 $('mLc').addEventListener('click',()=>setMode('lc'));$('mWall').addEventListener('click',()=>setMode('wall'));
 $('mLc').setAttribute('aria-pressed',S.mode==='lc');$('mWall').setAttribute('aria-pressed',S.mode==='wall');
@@ -449,9 +454,12 @@ function draw(){
     c.fillStyle=k.ctl;c.globalAlpha=.16;c.fillRect(x1,55,x2-x1,13);c.globalAlpha=1;c.fillRect(x1,55,2,13);
     if(x2-x1>70){c.fillStyle=k.ink;c.textAlign='left';c.font=`500 12px ${F}`;c.fillText(nm(ls[i].node),x1+8,65.5)}}
   /* lanes */
-  for(const nd of D.nodes){const l=D.life[nd],y=Y[nd],f=S.focus===nd,dim=S.focus&&!f,xs=Math.max(L,x(X(l.first))),xe=Math.min(W-R,l.end?x(X(l.end)):W-R);
-    c.strokeStyle=f?k.ink:k.lane;c.globalAlpha=dim?.45:1;c.lineWidth=f?2:1.25;if(xe>xs){c.beginPath();c.moveTo(xs,y);c.lineTo(xe,y);c.stroke()}
-    if(l.end&&xe<W-R){c.setLineDash([2,4]);c.globalAlpha=.55;c.beginPath();c.moveTo(Math.max(xe,L),y);c.lineTo(W-R,y);c.stroke();c.setLineDash([])}c.globalAlpha=1}
+  for(const nd of D.nodes){const l=D.life[nd],y=Y[nd],f=S.focus===nd,dim=S.focus&&!f,xs=Math.max(L,x(X(l.first)));
+    // solid while the node is a member, dashed while it is out (failed or left, until it joins again)
+    const outs=l.outs.map(o=>[x(X(o.down)),o.up?x(X(o.up)):W-R]).sort((p,r)=>p[0]-r[0]);let a=xs;
+    c.strokeStyle=f?k.ink:k.lane;c.lineWidth=f?2:1.25;
+    const seg=(p,q,dash)=>{p=Math.max(p,L);q=Math.min(q,W-R);if(q<=p)return;if(dash)c.setLineDash([2,4]);c.globalAlpha=dash?.55:dim?.45:1;c.beginPath();c.moveTo(p,y);c.lineTo(q,y);c.stroke();c.setLineDash([])};
+    for(const[d,u]of outs){seg(a,d,0);seg(d,u,1);a=Math.max(a,u)}seg(a,W-R,0);c.globalAlpha=1}
   /* event flags */
   let lastR=-1e9;
   for(const fl of D.flags){const px=x(X(fl.e));if(px<L-2||px>W-R+2)continue;const col=C(fl.col),on=(fl.kind==='snap'&&S.snap===fl.id)||(S.sel?.kind==='ev'&&S.sel.e===fl.e);
@@ -484,7 +492,7 @@ function draw(){
       case'STOP':case'LEFT':c.fillStyle=e.msg==='LEFT'?k.faint:k.red;c.beginPath();c.arc(px,y,6.5,0,7);c.fill();c.strokeStyle=k.bg;c.lineWidth=1.8;c.beginPath();c.moveTo(px-3,y-3);c.lineTo(px+3,y+3);c.moveTo(px+3,y-3);c.lineTo(px-3,y+3);c.stroke();break;
       case'NODE_DOWN':case'NEIGHBOR_DOWN':c.strokeStyle=k.red;c.lineWidth=1.6;c.beginPath();c.arc(px,y,4.5,0,7);c.stroke();break;
       case'SOLUTION':c.fillStyle=k.bg;c.beginPath();c.arc(px,y,5,0,7);c.fill();c.fillStyle=k.ink;c.beginPath();c.arc(px,y,3.4,0,7);c.fill();break;
-      case'LEADER_ELECTED':c.fillStyle=k.ctl;c.beginPath();for(let j=0;j<10;j++){const r=j%2?3:7,an=-Math.PI/2+j*Math.PI/5;c.lineTo(px+r*Math.cos(an),y-h-2+r*Math.sin(an))}c.closePath();c.fill();break;
+      case'LEADER_ELECTED':if(!D.leaders.includes(e)){g=0;break}c.fillStyle=k.ctl;c.beginPath();for(let j=0;j<10;j++){const r=j%2?3:7,an=-Math.PI/2+j*Math.PI/5;c.lineTo(px+r*Math.cos(an),y-h-2+r*Math.sin(an))}c.closePath();c.fill();break;
       case'ROLLBACK_APPLIED':case'ROLLBACK_START':c.strokeStyle=k.ctl;c.lineWidth=2;c.beginPath();c.arc(px,y,7,0,7);c.stroke();break;
       case'EDGE_ADDED':c.fillStyle=k.ctl;c.fillRect(px-3.5,y-3.5,7,7);break;
       case'RECORDED':c.fillStyle=k.gold;c.strokeStyle=k.ink;c.lineWidth=1;c.beginPath();c.moveTo(px,y-6);c.lineTo(px+6,y);c.lineTo(px,y+6);c.lineTo(px-6,y);c.closePath();c.fill();c.stroke();break;
@@ -540,7 +548,7 @@ function overview(){const W=ov.clientWidth,H=ov.clientHeight,dpr=devicePixelRati
   const d=dom(),x=v=>(v-d.a)/(d.b-d.a)*W,bins=new Array(Math.max(20,Math.floor(W/3))).fill(0);for(const e of D.evs){const i=Math.floor((X(e)-d.a)/(d.b-d.a)*bins.length);if(i>=0&&i<bins.length)bins[i]++}
   const mx=Math.max(...bins,1),bw=W/bins.length;c.fillStyle=C('--lane');bins.forEach((v,i)=>{if(!v)return;const h=Math.sqrt(v/mx)*(H-14);c.fillRect(i*bw,H-3-h,Math.max(1,bw-1),h)});
   c.fillStyle=C('--mark');for(const s of Object.values(D.snaps)){const v=snapT(s.id);if(v!=null)c.fillRect(x(v)-1,2,2.5,9)}
-  c.fillStyle=C('--red');for(const l of Object.values(D.life))if(l.end&&l.why!=='left')c.fillRect(x(X(l.end))-1,2,2.5,9);
+  c.fillStyle=C('--red');for(const l of Object.values(D.life))for(const o of l.outs)if(o.why!=='left')c.fillRect(x(X(o.down))-1,2,2.5,9);
   const x1=x(S.view.a),x2=x(S.view.b),ink=C('--ink');c.fillStyle=ink;c.globalAlpha=.07;c.fillRect(x1,0,x2-x1,H);c.globalAlpha=1;c.strokeStyle=ink;c.lineWidth=1.5;c.strokeRect(x1+.75,.75,Math.max(3,x2-x1-1.5),H-1.5)}
 const ovv=ev=>{const r=ov.getBoundingClientRect(),d=dom();return d.a+(ev.clientX-r.left)/r.width*(d.b-d.a)};
 ov.addEventListener('pointerdown',ev=>{if(!D)return;ov.setPointerCapture(ev.pointerId);const v=ovv(ev),w=S.view.b-S.view.a;if(v<S.view.a||v>S.view.b)setView(v-w/2,v+w/2);ovDrag={v:ovv(ev),a:S.view.a}});
@@ -572,9 +580,12 @@ function inspector(){const el=$('insp'),s=S.sel;$('clr').hidden=!s&&!S.snap;
 
 /* ---------- topology ---------- */
 function topoState(Tm){const nb={},alive={};let leader='';
-  for(const e of D.evs){if(X(e)>Tm)break;if(e.node==='collector')continue;const n=e.node,f=e.f;nb[n]??=new Set();
+  // Lamport mode: evs is in axis order, stop at Tm. Wall clock: a restarted process comes early in Lamport
+  // order but late in time, so go through the events in time order.
+  const evs=S.mode==='lc'?D.evs:(D.byTime??=D.evs.filter(e=>e.t).sort((p,r)=>p.t-r.t||p.i-r.i));
+  for(const e of evs){if(X(e)>Tm)break;if(e.node==='collector')continue;const n=e.node,f=e.f;nb[n]??=new Set();
     if(e.msg==='START'){alive[n]=true;nb[n]=new Set(list(f.neighbors))}else if(e.msg==='TOPOLOGY')nb[n]=new Set(list(f.neighbors));
-    else if(e.msg==='EDGE_ADDED')nb[n].add(f.with);else if(e.msg==='NEIGHBOR_DOWN')nb[n].delete(f['node#2']);else if(e.msg==='JOINED')alive[n]=true;
+    else if(e.msg==='EDGE_ADDED')nb[n].add(f.with);else if(e.msg==='NEIGHBOR_DOWN')nb[n].delete(f['node#2']);else if(e.msg==='JOINED'){alive[n]=true;nb[n]=new Set(list(f.neighbors))}
     else if(e.msg==='LEADER_ELECTED'&&D.leaders.includes(e))leader=n;else if(/^(STOP|LEFT)$/.test(e.msg))alive[n]=false;else if((e.msg==='NODE_DOWN'||e.msg==='NODE_LEFT')&&f['node#2'])alive[f['node#2']]=false}
   return{nb,alive,leader}}
 function topo(hoverOnly){if(!D)return;if(hoverOnly&&S.hover==null)return;
@@ -610,7 +621,7 @@ function renderSnaps(){if(!D)return;const ids=Object.keys(D.snaps).map(Number).s
 function rowAct(pane,sel,fn){$(pane).addEventListener('click',e=>{const r=e.target.closest(sel);if(r)fn(r)});$(pane).addEventListener('keydown',e=>{const r=e.target.closest(sel);if(r&&(e.key==='Enter'||e.key===' ')){e.preventDefault();fn(r)}})}
 rowAct('pSnap','tr[data-s]',r=>{const id=+r.dataset.s;S.snap===id?clearSel():selectSnap(id)});
 function renderNodes(){if(!D)return;const ld=D.leaders.at(-1)?.node;$('nNode').textContent=D.nodes.length;
-  $('pNode').innerHTML=`<table class="tbl"><thead><tr><th>Node</th><th>Status</th><th>Role</th><th class="n">Lines</th><th class="n">First lc</th><th class="n">Last lc</th></tr></thead><tbody>${D.nodes.map(n=>{const l=D.life[n],st=l.why==='left'?['','Left at lc '+l.end.lc]:l.why?['bad',(l.why==='stopped'?'Stopped':'Failed')+' at lc '+l.end.lc]:['ok','Alive'];
+  $('pNode').innerHTML=`<table class="tbl"><thead><tr><th>Node</th><th>Status</th><th>Role</th><th class="n">Lines</th><th class="n">First lc</th><th class="n">Last lc</th></tr></thead><tbody>${D.nodes.map(n=>{const l=D.life[n],back=l.outs.filter(o=>o.up).length,st=l.why==='left'?['','Left at '+at(X(l.end))]:l.why?['bad',(l.why==='stopped'?'Stopped':'Failed')+' at '+at(X(l.end))]:['ok','Alive'+(back?`, back ${back===1?'once':back+' times'} after ${l.outs.filter(o=>o.up).map(o=>o.why).join(', ')}`:'')];
     return`<tr data-n="${esc(n)}" tabindex="0" aria-current="${S.focus===n}"><td>${esc(n)}</td><td><span class="state ${st[0]}">${stIcon(st[0])}${st[1]}</span></td><td>${n===ld?'Leader':'Member'}</td><td class="n">${l.count.toLocaleString('en')}</td><td class="n">${l.first?.lc??'–'}</td><td class="n">${l.last?.lc??'–'}</td></tr>`}).join('')}</tbody></table><p class="pfoot">Click a node to follow it in the diagram and in the events.</p>`}
 rowAct('pNode','tr[data-n]',r=>focusNode(r.dataset.n));
 
