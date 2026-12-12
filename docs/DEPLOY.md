@@ -396,6 +396,19 @@ done
 | `scripts/freeze_demo.sh $IDS` | the last node, `…64.4:8085`, frozen over ssh (`kill -STOP` on VM3), fenced when it goes on | 92 |
 | `scripts/topology_demo.sh $IDS` | 5 → 1 → 5: nodes removed with `/leave` and `/kill` alternately, then added back; a node that left is started again on its VM over ssh with `-join`; after every step the neighbors of every node and a computation | N=5: 10 |
 
+`scripts/cycle_demo.sh` (a cycle of work A → B → C → A, FAQ) needs a
+ring of three nodes that are all neighbors of each other, so it runs on a
+system of its own: stop the five nodes (`pkill -f bin/node` in every VM),
+then one node per VM with `deploy/topology-ring3-3vm.json`
+(`192.168.64.2:8081`, `192.168.64.3:8082`, `192.168.64.4:8083`) and
+
+```sh
+scripts/cycle_demo.sh 192.168.64.2:8081 192.168.64.3:8082 192.168.64.4:8083   # N=6: 4
+```
+
+Locally: `scripts/run.sh topologies/ring3.json`, then
+`scripts/cycle_demo.sh 127.0.0.1:8081 127.0.0.1:8082 127.0.0.1:8083`.
+
 `topology_demo.sh` starts a node that left with
 `cd ~/chandy-lamport && . ./.env && nohup bin/node -id <id> -join <first>`
 on the VM of its ID (section 4 and 5 must be done on every VM). Run with

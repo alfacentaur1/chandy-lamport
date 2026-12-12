@@ -256,5 +256,57 @@ signal_node() {
   fi
 }
 
+# --- work distribution (cycle_demo.sh) -------------------------------------
+
+# by_lc sorts log lines (from new_logs) by their Lamport time lc.
+by_lc() { sed -E 's/^(.* lc=([0-9]+).*)$/\2 \1/' | sort -n -k1,1 -s | cut -d' ' -f2-; }
+
+# find_cycle A B C reads TASK_SENT and TASK_RECV log lines (sorted by lc)
+# and prints a cycle of work around the three nodes: a TASK X→Y, then,
+# after Y received it, a TASK Y→Z, then, after Z received that, a TASK
+# Z→X, in either direction, with the Lamport times of each send and
+# receipt. The n-th TASK_SENT on a link is the n-th TASK_RECV on it
+# (FIFO, both are logged only for TASKs with boards). Comparing times on
+# the same node only, each step happened after the one before
+# (happened-before). Fails if there is no such cycle.
+find_cycle() {
+  awk -v A="$1" -v B="$2" -v C="$3" '
+  {
+    msg = ""; node = ""; lc = ""; peer = ""; cnt = ""
+    for (i = 1; i <= NF; i++) {
+      eq = index($i, "="); if (eq == 0) continue
+      k = substr($i, 1, eq - 1); v = substr($i, eq + 1)
+      if (k == "msg") msg = v
+      else if (k == "node" && node == "") node = v
+      else if (k == "lc") lc = v + 0
+      else if (k == "to" || k == "from") peer = v
+      else if (k == "count") cnt = v
+    }
+    if (msg == "TASK_SENT") { key = node ">" peer; ns[key]++; S[key, ns[key]] = lc; SC[key, ns[key]] = cnt }
+    if (msg == "TASK_RECV") { key = peer ">" node; nr[key]++; R[key, nr[key]] = lc }
+  }
+  function first_after(key, t,    j) {    # first TASK on key sent after t and received
+    for (j = 1; j <= ns[key] && j <= nr[key]; j++) if (S[key, j] > t) return j
+    return 0
+  }
+  function hop(x, y, key, j) {
+    printf "    %s --TASK(%s boards)--> %s   sent at lc %d, received at lc %d\n", x, SC[key, j], y, S[key, j], R[key, j]
+  }
+  END {
+    split(A " " B " " C " " A " " C " " B, o, " ")
+    for (s = 0; s < 6; s++) {
+      x = o[1 + s % 3 + (s >= 3 ? 3 : 0)]; y = o[1 + (s + 1) % 3 + (s >= 3 ? 3 : 0)]; z = o[1 + (s + 2) % 3 + (s >= 3 ? 3 : 0)]
+      k1 = x ">" y; k2 = y ">" z; k3 = z ">" x
+      for (i = 1; i <= ns[k1] && i <= nr[k1]; i++) {
+        j = first_after(k2, R[k1, i]); if (!j) continue
+        l = first_after(k3, R[k2, j]); if (!l) continue
+        hop(x, y, k1, i); hop(y, z, k2, j); hop(z, x, k3, l)
+        exit 0
+      }
+    }
+    exit 1
+  }'
+}
+
 # re ID prints ID escaped for grep -E (IDs contain dots).
 re() { printf '%s' "$1" | sed 's/[.[\*^$()+?{}|]/\\&/g'; }
