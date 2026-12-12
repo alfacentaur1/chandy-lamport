@@ -72,6 +72,15 @@ step "termination"
 wait_log "TERMINATION_DETECTED" "msg=TERMINATION_DETECTED"
 total=$(new_logs "msg=TERMINATION_DETECTED" | tail -n 1 | grep -o 'solutions=[0-9]*' | cut -d= -f2)
 info "total $total, expected $WANT"
+# Every node learns of the end from its next HEARTBEAT_ACK.
+all_terminated() {
+  local node st
+  for node in "${NODES[@]}"; do
+    st=$(get "$node" /status)
+    [ "$(field terminated <<<"$st")" = "true" ] && [ "$(field totalSolutions <<<"$st")" = "$WANT" ] || return 1
+  done
+}
+wait_until "every node terminated with $WANT" all_terminated
 REPORTS+=("final: $(grep -o '"report":{[^}]*}' <<<"$(get "$(keeper)" /snapshot/last)")")
 
 step "no false failures"
