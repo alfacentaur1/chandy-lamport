@@ -191,3 +191,20 @@ func TestJoinSwitchVia(t *testing.T) {
 		t.Errorf("n5: joining %v, neighbors %v, want joined with n2", st.Joining, st.Neighbors)
 	}
 }
+
+// A node that joins as a new process knows no snapshot IDs. A snapshot
+// started on it must still be newer than the system's last one (the
+// JOIN_ACK tells it), otherwise every other node drops its MARKs as old
+// and the snapshot never completes.
+func TestSnapshotOnRejoinedNode(t *testing.T) {
+	c := startCluster(t, topology.Ring(nodeIDs(3)))
+	c.waitRepaired(t, "start")
+	for range 3 {
+		c.snapshot(t, "n0")
+	}
+	c.stop("n2")
+	c.waitRepaired(t, "n2 gone")
+	c.join("n2", "n0")
+	c.waitRepaired(t, "n2 joined again")
+	c.snapshot(t, "n2")
+}

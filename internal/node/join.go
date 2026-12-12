@@ -260,6 +260,9 @@ func (n *Node) onJoin(m transport.Msg) {
 		Order:     slices.Clone(n.mem.order),
 		Graph:     copyGraph(n.mem.graph),
 		Neighbors: nbs,
+		// the newest snapshot ID it knows: a snapshot started on the new
+		// node must be newer, or the others drop its MARKs as old
+		SnapshotID: n.nextSnapshotID() - 1,
 	})
 	n.log.Info("NODE_JOINED", "lc", n.clock.Now(), "node", id, "neighbors", nbs, "members", n.memberList())
 }
@@ -352,6 +355,7 @@ func (n *Node) onJoinAck(m transport.Msg) {
 
 	n.epoch = m.Epoch
 	n.epochMembers = n.memberList()
+	n.lastSnapID = max(n.lastSnapID, m.SnapshotID)
 	n.compute = m.Compute // nothing to drop: a joining node has no work
 	n.computeN = m.Compute.N
 	if len(n.app.Pending) == 0 {

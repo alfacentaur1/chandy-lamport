@@ -58,7 +58,7 @@ type Msg struct {
 	Seq        uint64              `json:"seq,omitempty"`        // sender's message number in its incarnation, 1, 2, ...: duplicates are dropped
 	Compute    Compute             `json:"compute,omitzero"`     // computation the message belongs to (TASK, WORK_REQUEST, MARK, SNAPSHOT_RESULT, COMPUTE_START, HEARTBEAT, HEARTBEAT_ACK, JOIN_ACK, ROLLBACK, KEEPER_SYNC)
 	Epoch      int                 `json:"epoch,omitempty"`      // TASK, WORK_REQUEST, MARK, SNAPSHOT_RESULT, ROLLBACK, JOIN_ACK: epoch of the sender; KEEPER_SYNC: of the snapshot
-	SnapshotID int                 `json:"snapshotId,omitempty"` // MARK, KEEPER_SYNC, and to discard stale messages
+	SnapshotID int                 `json:"snapshotId,omitempty"` // MARK, KEEPER_SYNC, and to discard stale messages; JOIN_ACK: the newest snapshot ID the leader knows
 	Boards     [][]int             `json:"boards,omitempty"`     // TASK: boards handed over; ROLLBACK: boards of dead nodes
 	Neighbors  []string            `json:"neighbors,omitempty"`  // HEARTBEAT: sender's neighbors; JOIN_ACK: new node's neighbors
 	N          int                 `json:"n,omitempty"`          // TASK, ROLLBACK: board size
