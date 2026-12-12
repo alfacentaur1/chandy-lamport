@@ -36,8 +36,10 @@ A drawing of this layout (Mermaid and ASCII): `deploy/TOPOLOGY.md`.
 
 `192.168.64.x` is the network of UTM's "Shared Network" and usually of
 Multipass on macOS; the Mac is `.1`. `deploy/topology-3vm.json` has these
-addresses: a ring `8081 – 8082 – 8083 – 8084 – 8085 – 8081` in which every
-edge connects two machines. If your VMs got other addresses, make a copy
+addresses: a ring `8081 – 8082 – 8083 – 8084 – 8085 – 8081` plus the chord
+`8081 – 8083`, so the graph is general (not a plain ring) and has the
+triangle 8081 – 8082 – 8083, one node per machine, for the cycle demo;
+every edge connects two machines. If your VMs got other addresses, make a copy
 with yours (keep the ports) and use it instead:
 
 ```sh
@@ -398,18 +400,20 @@ done
 | `scripts/freeze_demo.sh $IDS` | the last node, `…64.4:8085`, frozen over ssh (`kill -STOP` on VM3), fenced when it goes on | 92 |
 | `scripts/topology_demo.sh $IDS` | 5 → 1 → 5: nodes removed with `/leave` and `/kill` alternately, then added back; a node that left is started again on its VM over ssh with `-join`; after every step the neighbors of every node and a computation | N=5: 10 |
 
-`scripts/cycle_demo.sh` (a cycle of work A → B → C → A, FAQ) needs a
-ring of three nodes that are all neighbors of each other, so it runs on a
-system of its own: stop the five nodes (`pkill -f bin/node` in every VM),
-then one node per VM with `deploy/topology-ring3-3vm.json`
-(`192.168.64.2:8081`, `192.168.64.3:8082`, `192.168.64.4:8083`) and
+`scripts/cycle_demo.sh` (a cycle of work A → B → C → A, FAQ) needs three
+nodes that are all neighbors of each other: the triangle
+8081 – 8082 – 8083 of `deploy/topology-3vm.json`, on the running system:
 
 ```sh
-scripts/cycle_demo.sh 192.168.64.2:8081 192.168.64.3:8082 192.168.64.4:8083   # N=6: 4
+MAX_RUNS=3 N=7 DELAY=0s scripts/cycle_demo.sh 192.168.64.2:8081 192.168.64.3:8082 192.168.64.4:8083   # N=7: 40
 ```
 
-Locally: `scripts/run.sh topologies/ring3.json`, then
-`scripts/cycle_demo.sh 127.0.0.1:8081 127.0.0.1:8082 127.0.0.1:8083`.
+(A separate three-node ring is still possible: `deploy/topology-ring3-3vm.json`,
+locally `topologies/ring3.json`.)
+
+**For the presentation use the short scenarios of `scripts/demo/`**
+(each at most about a minute, one thing, on one running system): see
+section 16.
 
 `topology_demo.sh` starts a node that left with
 `cd ~/chandy-lamport && . ./.env && nohup bin/node -id <id> -join <first>`
@@ -696,7 +700,45 @@ curl -k https://localhost:8443/ | head -3                                      #
 curl -k -H 'Accept: application/json' https://localhost:8443/logs/ | head -c 300  # the listing
 ```
 
-## 15. The day before
+## 16. Short presentation scenarios (`scripts/demo/`)
+
+`scripts/demo.sh` lists them with what they show and their time;
+`scripts/demo.sh 08` runs one, `scripts/demo.sh all` runs them all and
+prints a table. Each prints a heading with the FAQ question it answers,
+the key log lines in Lamport order (lc, node, coloured), and PASS or FAIL
+with its time. They run on one system of five nodes all the time and
+leave it healthy; `13a` (5 → 1) is followed by `13b` (1 → 5).
+
+The nodes run with `-step-interval 50ms` (`STEP_INTERVAL`), so N=5 or 6
+takes a few seconds and N=8 about 25 s; this changes only the speed of
+the computation, not the failure detection (heartbeats, 6 s) or the
+delay limit.
+
+Locally:
+
+```sh
+export PATH=/opt/homebrew/bin:$PATH     # bash 4+
+scripts/demo/00_start.sh                # cluster check, nodes of topologies/demo5.json, -v
+scripts/demo.sh                         # the list
+scripts/demo.sh 01                      # …
+scripts/demo/99_reset.sh                # back to 5 healthy nodes (--hard: start anew)
+```
+
+On the three VMs: start the nodes as in section 9 with
+`STEP_INTERVAL=50ms` in every `.env` (and `-v`), then on the Mac
+
+```sh
+export DEMO_IDS="192.168.64.2:8081 192.168.64.3:8082 192.168.64.4:8083 192.168.64.3:8084 192.168.64.4:8085"
+export LOG_DIR=$HOME/chandy-logs SSH_USER=ubuntu
+export DEMO_BROKER_STOP="ssh ubuntu@192.168.64.2 'cd chandy-lamport && docker compose -f deploy/rabbitmq/compose-node.yml --env-file .env stop rabbit'"
+export DEMO_BROKER_START="ssh ubuntu@192.168.64.2 'cd chandy-lamport && docker compose -f deploy/rabbitmq/compose-node.yml --env-file .env start rabbit'"
+scripts/demo.sh 01
+```
+
+(`00_start.sh` starts nodes only on this machine; on the VMs the nodes
+are started by hand. `99_reset.sh` repairs over REST and ssh.)
+
+## 17. The day before
 
 - The VMs' addresses (`ip -4 addr`, `multipass list`) match the topology,
   `.env` and the IDs.

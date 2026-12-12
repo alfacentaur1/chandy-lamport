@@ -58,6 +58,7 @@ Everything here is taken from the code and scripts in this repository. Reference
 | `-send-delay` | `0` | Delay before each message is sent. |
 | `-recv-delay` | `0` | Delay before each received message is handled. |
 | `-jitter` | `0` | Random extra delay up to this value, added to both. |
+| `-step-interval` | `500ms` (env `STEP_INTERVAL`) | How often the node processes one board. Only the speed of the computation: heartbeats, failure detection and the delay limit do not depend on it (`TestStepIntervalIndependent`). `50ms` for the short demos. |
 | `-heartbeat` | `1s` (env `HEARTBEAT_INTERVAL`) | Heartbeat interval. Must be the same on every node (section 8). |
 | `-failure-timeout` | `6s` (env `FAILURE_TIMEOUT`) | Silence after which a node is declared dead. Must be the same on every node. |
 | `-election-timeout` | `3s` (env `ELECTION_TIMEOUT`) | How long an election waits for OK and for COORDINATOR. Must be the same on every node. |
@@ -119,6 +120,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 - `scripts/cycle_demo.sh <A> <B> <C>` (three nodes that are each other's neighbors: `topologies/ring3.json`, on VMs `deploy/topology-ring3-3vm.json`): a cycle in the work distribution. B and C get a send delay (`DELAY`, default 300ms), the computation (`N` default 6, 4 solutions) starts on A; the script prints the TASK_SENT/TASK_RECV events of the computation from `LOG_DIR` sorted by `lc` and finds in them a cycle X→Y→Z→X in which each TASK was sent after its sender had received the one before, comparing Lamport times on the same node only (`find_cycle`, `by_lc` in `lib.sh`; the n-th TASK_SENT on a link is its n-th TASK_RECV). The total must be right every time. The neighbor a node asks for work is chosen at random and cannot be set over REST, so the order is not forced: without a cycle it runs another computation, up to `MAX_RUNS` (default 5).
 - Log viewer: `web/logviewer/index.html` (Lamport space-time diagram of a run; open files or drop them on it). Behind Caddy (`docker compose --profile viewer up -d viewer`, `deploy/caddy/Caddyfile`, `docs/DEPLOY.md` section 14) it also reads the logs of `LOG_DIR` from `/logs/` (button "Load logs from server", or `/?load`). HTTPS with Caddy's own CA (default) or Let's Encrypt through Cloudflare DNS-01 (`deploy/caddy/Dockerfile`), optional basic auth, security headers, zstd/gzip. The fonts are in `web/logviewer/fonts` (no internet needed).
 - `go run ./cmd/lclog logs/*.log` merges the logs in Lamport order; `-check` checks the clock condition (section 7).
+- **Short presentation scenarios** `scripts/demo/NN_*.sh`, listed and started by `scripts/demo.sh` (`scripts/demo.sh 08`, `scripts/demo.sh all`): 00 start (cluster check, nodes of `topologies/demo5.json` with `-v` and `STEP_INTERVAL=50ms`, old logs archived), 01 status, 02 start on a non-leader (flood), 03 asking for work, 04 termination detection, 05 snapshot and its invariant, 06 setDelay 1000 ms (boards in a channel), 07 cycle on the triangle, 08 kill, 09 revive, 10 leave, 11 join, 12 kill the leader, 13a topology 5 → 1, 13b 1 → 5, 14 concurrent start, 15 freeze and fencing, 16 broker failure, 17 `lclog -check` and the viewer link, 99 reset. Each answers one FAQ question in at most about 60 s, prints the key log lines with lc and node in colour (`events` in `scripts/demo/lib_demo.sh`) and ends with PASS or FAIL and its time; each expects a healthy system and leaves it healthy (13a leaves 13b to restore). `topologies/demo5.json` and `deploy/topology-3vm.json`: a ring of five with the chord 8081-8083 (a general graph with a triangle).
 - Expected totals for N = 1..10: 1, 0, 0, 2, 10, 4, 40, 92, 352, 724.
 - A script that stops nodes: not found (only the printed `kill $(cat logs/pids) && rm logs/pids`).
 
@@ -578,7 +580,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 | API panic | Error | lc, method, path, panic | internal/api/middleware.go |
 | API internal error | Error | lc, err | internal/api/errors.go |
 | DELAY_SET | Info | lc, oldSend, oldRecv, oldJitter, send, recv, jitter | internal/api/server.go |
-| START | Info | lc, neighbors, heartbeat, failureTimeout, electionTimeout | node.go |
+| START | Info | lc, neighbors, heartbeat, failureTimeout, electionTimeout, step | node.go |
 | STOP | Info | lc | node.go |
 | STOP transport closed | Error | lc | node.go |
 | LEFT | Info | lc | node.go |
@@ -722,7 +724,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 | heartbeat interval | 1 s | `-heartbeat`, env `HEARTBEAT_INTERVAL` |
 | failure timeout | 6 s | `-failure-timeout`, env `FAILURE_TIMEOUT` |
 | election timeout | 3 s | `-election-timeout`, env `ELECTION_TIMEOUT` |
-| step interval | 500 ms | constant (`node.go`) |
+| step interval | 500 ms | `-step-interval`, env `STEP_INTERVAL` (any value per node; it is not part of the timing that must match) |
 
 - A flag overrides the environment variable; the variables are Go durations such as `10s`.
 - `Timing.Validate` rejects at startup: heartbeat ≤ 0, failure timeout < 2 × heartbeat, election timeout ≤ 0 or ≥ failure timeout.
