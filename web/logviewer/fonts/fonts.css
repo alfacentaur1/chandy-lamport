@@ -1,0 +1,8 @@
+/* Self-hosted fonts (no internet needed on the machines): @fontsource/inter
+   and @fontsource/roboto-mono 5.2.8, latin subset, SIL Open Font License 1.1
+   (LICENSE-*.txt). The pages fall back to system fonts if a file is missing. */
+@font-face{font-family:Inter;font-style:normal;font-weight:400;font-display:swap;src:url(inter-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:Inter;font-style:normal;font-weight:500;font-display:swap;src:url(inter-latin-500-normal.woff2) format("woff2")}
+@font-face{font-family:Inter;font-style:normal;font-weight:600;font-display:swap;src:url(inter-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:"Roboto Mono";font-style:normal;font-weight:400;font-display:swap;src:url(roboto-mono-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"Roboto Mono";font-style:normal;font-weight:500;font-display:swap;src:url(roboto-mono-latin-500-normal.woff2) format("woff2")}

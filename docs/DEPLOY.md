@@ -590,7 +590,113 @@ Differences from sections 1–12:
   `pkill -f 'bin/node -id 192.168.64.1:8081'` and `rmq stop`, back with
   `rmq up -d` and `bin/node -id 192.168.64.1:8081 -join 192.168.64.2:8082`.
 
-## 14. The day before
+## 14. Log viewer behind Caddy
+
+`web/logviewer/index.html` draws a run from the logs (Lamport space-time
+diagram, snapshots, failures). Caddy serves it over HTTPS together with
+the log folder: the button **Load logs from server** reads every `.log`
+of `/logs/` (the JSON listing of Caddy's file browser) and handles them
+like files dropped on the page; drag & drop and "Open logs" still work.
+`https://<viewer>/?load` opens the page with the server's logs already
+loaded (handy as the presentation link).
+The fonts are part of the page (`web/logviewer/fonts`), so it needs no
+internet. Configuration: `deploy/caddy/Caddyfile`, service `viewer` of
+`docker-compose.yml` in the profile `viewer` (the brokers are not
+touched).
+
+**Where:** on the machine that has the log folder, i.e. the Mac
+(`~/chandy-logs`, Colima mounts `/Users` by default). Start **only** the
+viewer there; `--profile viewer up -d` without the service name would
+also start the three brokers of `docker-compose.yml`:
+
+```sh
+colima start                                      # Docker on the Mac
+LOG_DIR=$HOME/chandy-logs docker compose --profile viewer up -d viewer
+open https://localhost:8443/
+```
+
+Locally (`scripts/run.sh`, logs in `./logs`) with the brokers already
+running: `docker compose --profile viewer up -d`. `LOG_DIR` for the
+viewer must be an absolute path or start with `./` (a bare `logs` would
+be a Docker volume name); default `./logs`. `VIEWER_PORT` (default 8443)
+is the HTTPS port.
+
+### TLS, variant A (default): Caddy's own CA
+
+`VIEWER_TLS=internal`: Caddy issues the certificate for `VIEWER_DOMAIN`
+(default `localhost`) from its own CA, through ACME inside Caddy. Trust
+that CA once on the Mac, then the browser shows no warning:
+
+```sh
+docker compose cp viewer:/data/caddy/pki/authorities/local/root.crt ./caddy-local-root.crt
+sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ./caddy-local-root.crt
+```
+
+(`caddy trust` does the same for a Caddy that runs directly on the Mac,
+`brew install caddy`; in the container it would trust the CA only inside
+the container. The CA stays in the volume `caddy-data`, so this is done
+once.) Without it, `curl -k` and the browser's "proceed" work too.
+
+### TLS, variant B: Let's Encrypt through DNS-01 (Cloudflare)
+
+A real certificate for a name that points to a private address, e.g.
+`viewer.example.com` → `192.168.64.1`: Let's Encrypt checks a TXT record
+in the DNS, not a connection to the machine.
+
+1. In Cloudflare: an `A` record `viewer` → `192.168.64.1` (DNS only, not
+   proxied), and an API token with **Zone → DNS → Edit** for the zone.
+2. Build Caddy with the module `caddy-dns/cloudflare`:
+
+   ```sh
+   docker build -t chandy-caddy-cloudflare deploy/caddy
+   ```
+
+3. In `.env`:
+
+   ```sh
+   VIEWER_DOMAIN=viewer.example.com
+   VIEWER_TLS=cloudflare
+   VIEWER_IMAGE=chandy-caddy-cloudflare
+   CF_API_TOKEN=<token>
+   ACME_EMAIL=<you@example.com>
+   VIEWER_PORT=443
+   ```
+
+4. `docker compose --profile viewer up -d viewer`, then
+   `https://viewer.example.com/`. Some routers drop DNS answers with
+   private addresses ("DNS rebinding protection"); then add the name to
+   `/etc/hosts` on the Mac.
+
+### Login (optional)
+
+```sh
+docker run --rm caddy:2 caddy hash-password -p '<password>'
+```
+
+and in `.env` (single quotes: the hash contains `$`):
+
+```sh
+VIEWER_AUTH=basic
+VIEWER_USER=dsva
+VIEWER_HASH='<the hash>'
+```
+
+### What Caddy adds
+
+HTTPS with HSTS, `Content-Security-Policy` (only this server; the page's
+own inline script and styles), `X-Content-Type-Options`, `X-Frame-Options`,
+`Referrer-Policy`, `Permissions-Policy`, no `Server` header; zstd and
+gzip; `/logs/` read-only, listed as HTML or, with
+`Accept: application/json`, as JSON, never cached.
+
+Checks:
+
+```sh
+curl -k https://localhost:8443/ | head -3                                      # the page
+curl -k -H 'Accept: application/json' https://localhost:8443/logs/ | head -c 300  # the listing
+```
+
+## 15. The day before
 
 - The VMs' addresses (`ip -4 addr`, `multipass list`) match the topology,
   `.env` and the IDs.

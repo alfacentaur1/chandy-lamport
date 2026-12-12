@@ -66,7 +66,34 @@ services:
       - ./deploy/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-cluster.conf:ro
       - ./deploy/rabbitmq/entrypoint.sh:/etc/rabbitmq/entrypoint.sh:ro
 
+  # Log viewer behind Caddy (deploy/caddy/Caddyfile, docs/DEPLOY.md
+  # "Log viewer"). In the profile "viewer", so docker compose up leaves it
+  # out:  docker compose --profile viewer up -d [viewer]
+  viewer:
+    image: ${VIEWER_IMAGE:-caddy:2}
+    profiles: ["viewer"]
+    restart: unless-stopped
+    ports:
+      - "${VIEWER_PORT:-8443}:443"
+    environment:
+      VIEWER_DOMAIN: ${VIEWER_DOMAIN:-localhost}
+      VIEWER_TLS: ${VIEWER_TLS:-internal}
+      VIEWER_AUTH: ${VIEWER_AUTH:-none}
+      VIEWER_USER: ${VIEWER_USER:-}
+      VIEWER_HASH: ${VIEWER_HASH:-}
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./web/logviewer:/srv/viewer:ro
+      # LOG_DIR: absolute or ./relative (a bare name would be a volume)
+      - ${LOG_DIR:-./logs}:/logs:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
 volumes:
+  caddy-data:
+  caddy-config:
   rabbit1-data:
   rabbit2-data:
   rabbit3-data:

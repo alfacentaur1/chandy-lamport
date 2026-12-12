@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snapshot Log Viewer</title>
+<link href="fonts/fonts.css" rel="stylesheet">
+<style>
+/* VOICE   a work tool for reading one distributed run: calm, exact, nothing decorative
+   IDEA    a protocol analyzer capture: nodes are channels, decoded messages run between them, events are flags on the ruler
+   PICTURE the Lamport space-time diagram, wide and tall, with the snapshot cut drawn the way the lecture slides draw it
+   COLOUR  white capture, steel chrome, black ink, alarm red for the cut and failures; blue, aqua, orange for message kinds
+   TYPE    Inter for the interface (as on grafana.com), Roboto Mono for log text
+   LAYOUT  steel bar, verdict line, capture beside details and topology, events below; one column under 1100px */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#15181b);--sunk:light-dark(#f5f7f8,#1a1e21);--steel:light-dark(#d5dbe0,#262b30);--rule:light-dark(#e3e7ea,#2a3035);--rule2:light-dark(#c6ced4,#3a4147);
+--ink:light-dark(#0f1113,#e9ecee);--mu:light-dark(#56606a,#9ca5ad);--faint:light-dark(#8a939b,#6d767e);--hi:light-dark(#edf0f2,#23282c);--on:light-dark(#ffffff,#15181b);--zebra:light-dark(#fafbfb,#171a1d);
+--task:light-dark(#257de0,#338ced);--mark:light-dark(#00b894,#00a888);--ctl:light-dark(#f47230,#e76624);--wreq:light-dark(#8a939b,#78818a);--hb:light-dark(#c3c9ce,#454c52);
+--red:light-dark(#e8251a,#f04a3e);--gold:light-dark(#fbb315,#e9a90f);--lane:light-dark(#b7bfc6,#4b535a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip}
+button,input{font:inherit;color:inherit}
+kbd{font:500 12px/1 Inter,system-ui,sans-serif;padding:2px 6px;border:1px solid var(--rule2);border-bottom-width:2px;border-radius:4px;background:var(--bg)}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+[hidden]{display:none!important}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.app{height:100%;display:grid;grid-template-columns:minmax(0,1fr) 348px;grid-template-rows:auto auto minmax(0,1fr) 7px var(--bh,250px);grid-template-areas:"top top" "head head" "cap side" "split side" "bot side"}
+.top{grid-area:top;display:flex;align-items:center;gap:8px;height:52px;padding:0 12px 0 16px;background:var(--steel)}
+.mark{display:flex;align-items:center;gap:10px;font-weight:600;font-size:15px;letter-spacing:-.01em;white-space:nowrap;margin-right:auto}
+.btn{height:34px;padding:0 14px;border:1px solid var(--rule2);border-radius:6px;background:var(--bg);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;font-weight:500;font-size:13.5px}
+.btn:hover{background:var(--hi)}
+.btn.pri{background:var(--ink);border-color:var(--ink);color:var(--on)}
+.btn.pri:hover{background:color-mix(in srgb,var(--ink) 84%,var(--bg))}
+.btn.flat{border-color:transparent;background:transparent}
+.btn.flat:hover{background:color-mix(in srgb,var(--ink) 8%,transparent)}
+.btn.ic{width:34px;padding:0}
+.btn.sm{height:28px;padding:0 10px;font-size:13px}
+@media(pointer:coarse){.btn,.chip,.seg button,.tabs [role=tab]{min-height:44px}}
+@media(max-width:520px){.mark span,#sample span{display:none}}
+</style>
+<div class="app" id="app">
+<header class="top">
+  <div class="mark"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><path d="M2 6h18M2 16h18M5 6l7.5 8.3" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="M14 16l-4.2-1.6 3-2.7z" fill="currentColor"/><path d="M10.6 2v18" stroke="var(--red)" stroke-width="1.6" stroke-dasharray="2.4 2"/></svg><span>Snapshot Log Viewer</span></div>
+  <button class="btn flat ic" id="help" aria-label="Keyboard shortcuts" aria-expanded="false" aria-controls="keys" title="Keyboard shortcuts (?)">?</button>
+  <button class="btn flat" id="sample" title="Load the sample run"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.8h2.8" stroke="currentColor" stroke-width="1.5" fill="none"/></svg><span>Load sample</span></button>
+  <button class="btn flat" id="server" title="Load every .log file of the log folder from this server (/logs/)" hidden><span>Load logs from server</span></button>
+  <button class="btn pri" id="open">Open logs</button><input id="file" class="vh" type="file" multiple accept=".log,.txt,.jsonl" tabindex="-1" aria-hidden="true">
+</header>
+
+<style>
+.head{grid-area:head;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 24px;align-items:end;padding:16px 16px 14px;border-bottom:1px solid var(--rule)}
+.head h1{margin:0;font-size:21px;line-height:1.25;font-weight:600;letter-spacing:-.018em;text-wrap:balance}
+.head p{margin:3px 0 0;color:var(--mu);font-size:13.5px}
+.src{text-align:right;font-size:13px;line-height:1.45}
+.src b{display:block;font-weight:500}
+.src span{color:var(--mu)}
+.notice{grid-column:1/-1;display:flex;align-items:center;gap:12px;margin-top:10px;padding:8px 8px 8px 12px;border:1px solid var(--rule2);border-left:3px solid var(--ink);border-radius:6px;font-size:13.5px}
+.notice span{flex:1}
+@media(max-width:700px){.head{grid-template-columns:minmax(0,1fr)}.src{text-align:left}}
+</style>
+<section class="head" aria-live="polite">
+  <div><h1 id="verdict">Reading the sample run</h1><p id="sub"></p></div>
+  <div class="src"><b id="dset"></b><span id="status"></span></div>
+  <div class="notice" id="notice" hidden><span id="noticeText"></span><button class="btn flat sm" id="noticeX">Dismiss</button></div>
+</section>
+
+<style>
+.cap{grid-area:cap;display:flex;flex-direction:column;min-height:0}
+.tb{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--rule)}
+.seg{display:inline-flex;border:1px solid var(--rule2);border-radius:6px;overflow:hidden}
+.seg button{height:32px;padding:0 12px;border:0;background:none;cursor:pointer;font-size:13px;color:var(--mu)}
+.seg button+button{border-left:1px solid var(--rule2)}
+.seg button[aria-pressed=true]{background:var(--hi);color:var(--ink);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{height:32px;display:inline-flex;align-items:center;gap:7px;padding:0 10px 0 9px;border:1px solid var(--rule2);border-radius:6px;background:none;cursor:pointer;font-size:13px;white-space:nowrap}
+.chip:hover{background:var(--hi)}
+.chip svg{flex:none}
+.chip em{font-style:normal;color:var(--mu);font-variant-numeric:tabular-nums}
+.chip[aria-pressed=false]{color:var(--faint);border-style:dashed}
+.chip[aria-pressed=false] svg line{stroke:var(--faint)}
+.tb .sp{flex:1}
+.rng{font-size:12.5px;color:var(--mu);font-variant-numeric:tabular-nums;white-space:nowrap}
+.grp{display:inline-flex}
+.grp .btn{border-radius:0;margin-left:-1px}
+.grp .btn:first-child{border-radius:6px 0 0 6px;margin-left:0}
+.grp .btn:last-child{border-radius:0 6px 6px 0}
+.fig{position:relative;flex:1;min-height:320px;outline:none}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:pan-y}
+.fig.drag canvas{cursor:grabbing}
+.lanes{position:absolute;left:0;top:0;bottom:0;pointer-events:none}
+.lb{position:absolute;left:0;right:1px;display:flex;align-items:center;gap:7px;padding:0 8px 0 12px;border:0;background:none;font-size:13px;font-weight:500;text-align:left;cursor:pointer;pointer-events:auto;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums}
+.lb:hover{background:var(--hi)}
+.lb[aria-pressed=true]{font-weight:600;box-shadow:inset 3px 0 var(--ink)}
+.lb span{overflow:hidden;text-overflow:ellipsis}
+.lb em{font-style:normal;font-size:12px;color:var(--mu);font-weight:400}
+.st{width:7px;height:7px;border-radius:50%;flex:none;background:var(--ink)}
+.st.dead{background:var(--red)}
+.st.gone{background:none;box-shadow:inset 0 0 0 1.5px var(--faint)}
+.tip{position:absolute;z-index:3;pointer-events:none;display:none;max-width:min(380px,80%);padding:7px 10px;border:1px solid var(--rule2);border-radius:6px;background:var(--bg);font-size:12.5px;line-height:1.5;white-space:pre-line;box-shadow:0 4px 14px rgb(0 0 0/.12)}
+.tip b{font-weight:600}
+.empty{position:absolute;inset:0;display:none;place-items:center;padding:24px;text-align:center;color:var(--mu)}
+.empty div{max-width:420px}
+.empty strong{display:block;color:var(--ink);font-size:16px;margin-bottom:6px}
+.ov{position:relative;height:40px;border-top:1px solid var(--rule);background:var(--sunk)}
+.ov canvas{position:absolute;inset:0;width:100%;height:100%;cursor:pointer;touch-action:pan-y}
+.legend{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:8px 12px;border-top:1px solid var(--rule);font-size:12.5px;color:var(--mu)}
+.legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.legend label{margin-left:auto;display:inline-flex;align-items:center;gap:6px;color:var(--ink);cursor:pointer}
+@media(max-width:700px){.legend label{margin-left:0}.rng{display:none}}
+</style>
+<section class="cap" aria-label="Space-time diagram">
+  <div class="tb">
+    <div class="seg" role="group" aria-label="Time axis"><button id="mLc" aria-pressed="true">Lamport time</button><button id="mWall" aria-pressed="false">Wall clock</button></div>
+    <div class="chips" id="chips" role="group" aria-label="Message kinds shown"></div>
+    <span class="sp"></span>
+    <span class="rng" id="rng"></span>
+    <div class="grp"><button class="btn ic" id="prev" aria-label="Previous event" title="Previous event ( [ )"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" stroke="currentColor" stroke-width="1.6" fill="none"/></svg></button><button class="btn ic" id="next" aria-label="Next event" title="Next event ( ] )"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" stroke-width="1.6" fill="none"/></svg></button></div>
+    <div class="grp"><button class="btn ic" id="zout" aria-label="Zoom out" title="Zoom out ( − )">−</button><button class="btn ic" id="zin" aria-label="Zoom in" title="Zoom in ( + )">+</button><button class="btn" id="fit" title="Show the whole run ( 0 )">Fit</button></div>
+  </div>
+  <div class="fig" id="fig" tabindex="0" aria-label="Space-time diagram. Scroll or press plus and minus to zoom, drag or use the arrow keys to pan, click to inspect. Press question mark for all shortcuts.">
+    <canvas id="cv"></canvas><div class="lanes" id="lanes"></div><div class="tip" id="tip" role="tooltip"></div>
+    <div class="empty" id="empty"><div><strong>No log lines to show</strong>Open the .log files from the logs folder that run.sh writes, or drop them anywhere on this page. Start the nodes with -v to log every message, not only TASK and MARK.</div></div>
+  </div>
+  <div class="ov" title="Whole run. Drag the window to move, click to jump, double-click to show everything."><canvas id="ov" aria-label="Overview of the whole run"></canvas></div>
+  <div class="legend" aria-label="Marker legend">
+    <span><svg width="14" height="14" aria-hidden="true"><rect x="5.5" y="1" width="3" height="12" fill="var(--mark)"/></svg>State saved</span>
+    <span><svg width="14" height="14" aria-hidden="true"><path d="M2 7.5l3 3 7-7" stroke="var(--mark)" stroke-width="2" fill="none"/></svg>Snapshot done</span>
+    <span><svg width="18" height="14" aria-hidden="true"><line x1="1" y1="7" x2="17" y2="7" stroke="var(--gold)" stroke-width="6" opacity=".55"/><line x1="1" y1="7" x2="17" y2="7" stroke="var(--task)" stroke-width="1.6"/></svg>In flight at the cut</span>
+    <span><svg width="14" height="14" aria-hidden="true"><path d="M7 1.5 12.5 7 7 12.5 1.5 7z" fill="var(--gold)" stroke="var(--ink)" stroke-width="1"/></svg>Recorded in a channel</span>
+    <span><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="3.5" fill="var(--ink)"/></svg>Solution</span>
+    <span><svg width="14" height="14" aria-hidden="true"><path d="M7 .5l1.8 4.3 4.7.4-3.6 3 1.1 4.6L7 10.4 2.9 12.8 4 8.2.5 5.2l4.7-.4z" fill="var(--ctl)"/></svg>Leader elected</span>
+    <span><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="var(--ctl)" stroke-width="2"/></svg>Rollback</span>
+    <span><svg width="14" height="14" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" fill="var(--ctl)"/></svg>Edge added</span>
+    <span><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="var(--red)" stroke-width="1.6"/></svg>Failure noticed</span>
+    <span><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="var(--red)"/><path d="M4.5 4.5l5 5m0-5-5 5" stroke="var(--bg)" stroke-width="1.6"/></svg>Node stopped</span>
+    <span><svg width="20" height="14" aria-hidden="true"><line x1="1" y1="7" x2="19" y2="7" stroke="var(--mu)" stroke-width="1.5" stroke-dasharray="4 3"/></svg>Never received</span>
+    <label><input type="checkbox" id="mk" checked>Show markers</label>
+  </div>
+</section>
+
+<style>
+.side{grid-area:side;border-left:1px solid var(--rule);overflow:auto;display:flex;flex-direction:column}
+.ph{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;padding:0 12px 0 16px;border-bottom:1px solid var(--rule);position:sticky;top:0;background:var(--bg);z-index:1}
+.ph h2{margin:0;font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ph .mu{font-size:12.5px;color:var(--mu);font-variant-numeric:tabular-nums}
+.kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 16px;margin:0;padding:12px 16px;font-size:13.5px}
+.kv dt{color:var(--mu)}
+.kv dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.ih{display:flex;align-items:center;gap:8px;padding:12px 16px 0;font-size:15px;font-weight:600}
+.raw{margin:0 16px 14px;padding:9px 11px;border:1px solid var(--rule);border-radius:6px;background:var(--sunk);font:12px/1.55 "Roboto Mono",ui-monospace,monospace;color:var(--mu);white-space:pre-wrap;overflow-wrap:anywhere}
+.note{margin:0;padding:0 16px 14px;font-size:13px;color:var(--mu)}
+.acts{display:flex;gap:8px;padding:0 16px 14px}
+.ok{color:var(--ink)}.bad{color:var(--red);font-weight:500}
+.mini{width:calc(100% - 32px);margin:0 16px 16px;border-collapse:collapse;font-size:13px}
+.mini th,.mini td{padding:5px 0;border-bottom:1px solid var(--rule);text-align:left}
+.mini th{color:var(--mu);font-weight:500}
+.mini .n{text-align:right;font-variant-numeric:tabular-nums}
+.topo{position:relative;height:250px;flex:none}
+.topo svg{position:absolute;inset:0;width:100%;height:100%}
+.tnote{margin:0;padding:4px 16px 16px;font-size:13px;color:var(--mu)}
+.sd1{flex:none}.sd2{flex:none;margin-top:auto;border-top:1px solid var(--rule)}
+.sd2 .ph{border-top:0}
+</style>
+<aside class="side" aria-label="Details and topology">
+  <div class="sd1">
+    <div class="ph"><h2 id="dTitle">Run</h2><button class="btn sm" id="clr" hidden title="Clear the selection (Esc)">Clear</button></div>
+    <div id="insp"></div>
+  </div>
+  <div class="sd2">
+    <div class="ph"><h2>Topology</h2><span class="mu" id="tat"></span></div>
+    <div class="topo"><svg id="tsvg" role="img" aria-label="Nodes and edges at the shown time"></svg></div>
+    <p class="tnote" id="tinfo"></p>
+  </div>
+</aside>
+
+<style>
+.split{grid-area:split;cursor:row-resize;background:var(--sunk);border-top:1px solid var(--rule);display:grid;place-items:center;touch-action:none}
+.split::after{content:"";width:36px;height:3px;border-radius:2px;background:var(--rule2)}
+.split:hover,.split:focus-visible{background:var(--hi)}
+.bot{grid-area:bot;display:flex;flex-direction:column;min-height:0;border-top:1px solid var(--rule)}
+.tabs{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;min-height:44px;padding:0 12px 0 8px;border-bottom:1px solid var(--rule)}
+.tabs [role=tab]{height:43px;padding:0 10px;border:0;background:none;cursor:pointer;font-size:13.5px;font-weight:500;color:var(--mu)}
+.tabs [role=tab][aria-selected=true]{color:var(--ink);box-shadow:inset 0 -2px var(--ink)}
+.cnt{margin-left:5px;font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
+.tabs .sp{flex:1}
+.ctl{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:6px 0}
+.ctl label{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--mu);white-space:nowrap;cursor:pointer}
+.ctl input[type=search]{height:32px;width:min(260px,60vw);padding:0 10px;border:1px solid var(--rule2);border-radius:6px;background:var(--bg);font-size:13.5px}
+@media(pointer:coarse){.ctl input[type=search]{font-size:16px;height:44px}}
+.pane{flex:1;overflow:auto;min-height:0}
+.row{display:grid;grid-template-columns:4.2em var(--nc,6.2em) 15em minmax(0,1fr);gap:12px;padding:0 12px 0 9px;border-left:3px solid transparent;font:12.5px/1.75 "Roboto Mono",ui-monospace,monospace;white-space:nowrap;cursor:pointer}
+.row:hover{background:var(--hi)}
+.row.on{background:var(--hi);box-shadow:inset 0 0 0 1px var(--rule2)}
+.row .c{color:var(--faint);text-align:right}
+.row .d{color:var(--mu);overflow:hidden;text-overflow:ellipsis}
+.row.dbg{color:var(--mu)}
+.k-fail{border-left-color:var(--red)}.k-mark{border-left-color:var(--mark)}.k-ctl{border-left-color:var(--ctl)}.k-task{border-left-color:var(--task)}.k-gold{border-left-color:var(--gold)}
+.tbl{width:100%;border-collapse:collapse;font-size:13.5px}
+.tbl th,.tbl td{padding:8px 12px;border-bottom:1px solid var(--rule);text-align:left;white-space:nowrap}
+.tbl th{position:sticky;top:0;background:var(--bg);color:var(--mu);font-weight:500;z-index:1}
+.tbl .n{text-align:right;font-variant-numeric:tabular-nums}
+.tbl tbody tr{cursor:pointer}
+.tbl tbody tr:hover{background:var(--hi)}
+.tbl tbody tr[aria-current=true]{background:var(--hi);box-shadow:inset 3px 0 var(--ink)}
+.bar{display:inline-block;width:72px;height:6px;margin-right:8px;border-radius:3px;background:var(--rule);vertical-align:middle;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--ink)}
+.state{display:inline-flex;align-items:center;gap:6px}
+.pfoot{margin:0;padding:10px 12px;font-size:13px;color:var(--mu)}
+@media(max-width:700px){.row{grid-template-columns:3.4em var(--nc,5.4em) minmax(0,1fr)}.row .d{display:none}}
+</style>
+<div class="split" id="split" role="separator" aria-orientation="horizontal" aria-label="Resize the lower panel" tabindex="0" title="Drag to resize, double-click to reset"></div>
+<section class="bot" aria-label="Events, snapshots and nodes">
+  <div class="tabs">
+    <div role="tablist" aria-label="Lower panel" id="tabl"><button role="tab" id="tCon" aria-controls="pCon" aria-selected="true">Events<span class="cnt" id="nCon"></span></button><button role="tab" id="tSnap" aria-controls="pSnap" aria-selected="false" tabindex="-1">Snapshots<span class="cnt" id="nSnap"></span></button><button role="tab" id="tNode" aria-controls="pNode" aria-selected="false" tabindex="-1">Nodes<span class="cnt" id="nNode"></span></button></div>
+    <span class="sp"></span>
+    <div class="ctl" id="conCtl"><label><input type="checkbox" id="inRange">Visible range only</label><label><input type="checkbox" id="showDbg">Debug lines</label><input type="search" id="q" placeholder="Filter, e.g. 8084 or ROLLBACK" aria-label="Filter events"></div>
+  </div>
+  <div class="pane" id="pCon" role="tabpanel" aria-labelledby="tCon"></div>
+  <div class="pane" id="pSnap" role="tabpanel" aria-labelledby="tSnap" hidden></div>
+  <div class="pane" id="pNode" role="tabpanel" aria-labelledby="tNode" hidden></div>
+</section>
+</div>
+
+<style>
+.keys{position:fixed;top:58px;right:12px;z-index:10;width:min(360px,calc(100vw - 24px));padding:14px 16px 6px;border:1px solid var(--rule2);border-radius:8px;background:var(--bg);box-shadow:0 10px 30px rgb(0 0 0/.16)}
+.keys h2{margin:0 0 8px;font-size:14px}
+.keys dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 14px;margin:0 0 10px;font-size:13px;align-items:center}
+.keys dd{margin:0;color:var(--mu)}
+.drop{position:fixed;inset:0;z-index:20;display:none;place-items:center;background:color-mix(in srgb,var(--bg) 82%,transparent);font-size:18px;font-weight:600}
+.drop div{padding:28px 36px;border:2px dashed var(--ink);border-radius:10px;background:var(--bg)}
+body.dragging .drop{display:grid}
+@media(max-width:1099px){
+.app{height:auto;grid-template-columns:minmax(0,1fr);grid-template-rows:auto;grid-template-areas:"top" "head" "cap" "side" "bot"}
+.cap{height:max(540px,74vh)}
+.split{display:none}
+.side{border-left:0;border-top:1px solid var(--rule);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);overflow:visible}
+.sd2{margin-top:0;border-top:0;border-left:1px solid var(--rule)}
+.bot{height:460px}}
+@media(max-width:640px){.side{grid-template-columns:minmax(0,1fr)}.sd2{border-left:0;border-top:1px solid var(--rule)}.tb{padding:8px}.cap{height:max(560px,80vh)}}
+</style>
+<div class="keys" id="keys" role="dialog" aria-label="Keyboard shortcuts" hidden>
+  <h2>Keyboard shortcuts</h2>
+  <dl>
+    <dt><kbd>+</kbd> <kbd>−</kbd></dt><dd>Zoom in and out, or use the scroll wheel</dd>
+    <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Pan, or drag the diagram; Shift and scroll also pans</dd>
+    <dt><kbd>0</kbd></dt><dd>Show the whole run</dd>
+    <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Previous or next event flag</dd>
+    <dt><kbd>Esc</kbd></dt><dd>Clear the selection</dd>
+    <dt><kbd>/</kbd></dt><dd>Filter the events</dd>
+    <dt>Ruler</dt><dd>Click to pin a cursor, then hover to measure the distance</dd>
+    <dt>Node name</dt><dd>Click to follow one node</dd>
+  </dl>
+</div>
+<div class="drop"><div>Drop the log files to open them</div></div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const list=v=>!v?[]:Array.isArray(v)?v:String(v).replace(/^\[|\]$/g,'').split(/[ ,]+/).filter(Boolean);
+const probe=document.createElement('span');probe.style.display='none';document.body.appendChild(probe);
+const C=v=>{probe.style.color=`var(${v})`;return getComputedStyle(probe).color};
+const RM=matchMedia('(prefers-reduced-motion: reduce)');
+const F='Inter,system-ui,sans-serif';
+const CAT={TASK:'task',MARK:'mark',WORK_REQUEST:'wreq',HEARTBEAT:'hb',HEARTBEAT_ACK:'hb'};
+const catOf=t=>CAT[t]||'ctl';
+const CATS=[['task','TASK','Boards handed to another node'],['mark','MARK','Snapshot markers'],['ctl','Control','Election, coordinator, join, leave, failure and rollback messages'],['wreq','Work request','Requests for more boards'],['hb','Heartbeat','Heartbeats to the leader and the replies']];
+const DASH={wreq:'2 3',hb:'1 3'};
+let mem={};try{mem=JSON.parse(localStorage.getItem('snapshot-viewer')||'{}')||{}}catch{}
+const S={mode:mem.mode==='wall'?'wall':'lc',show:Object.assign({task:1,mark:1,ctl:1,wreq:0,hb:0},mem.show||{}),markers:mem.markers!==0,focus:'',sel:null,snap:null,hover:null,pin:null,view:{a:0,b:1},tab:['con','snap','node'].includes(mem.tab)?mem.tab:'con'};
+let bh=+mem.bh||250;
+const keep=()=>{try{localStorage.setItem('snapshot-viewer',JSON.stringify({mode:S.mode,show:S.show,markers:S.markers?1:0,tab:S.tab,bh}))}catch{}};
+let D=null,nm=id=>String(id??'');
+
+/* ---------- parsing ---------- */
+function parseLine(s){
+  if(s[0]==='{'){try{const o=JSON.parse(s);return o&&o.msg?o:null}catch{return null}}
+  const o={},re=/([\w#.]+)=("(?:[^"\\]|\\.)*"|\S+)/g;let m;
+  while((m=re.exec(s))){let k=m[1],v=m[2];if(v[0]==='"'){try{v=JSON.parse(v)}catch{v=v.slice(1,-1)}}while(k in o)k+='#2';o[k]=v}
+  return o.msg?o:null}
+function namer(nodes){const host=n=>{const s=String(n),i=s.lastIndexOf(':');return i<0?s:s.slice(0,i)};
+  return new Set(nodes.map(host)).size<=1?id=>{const s=String(id??'');return s.includes(':')?':'+s.split(':').pop():s}:id=>String(id??'')}
+function build(files){
+  const evs=[],per={};let bad=0;
+  for(const[name,text,orig]of files){let n=0;for(const line of text.split(/\r?\n/)){const s=line.trim();if(!s)continue;const f=parseLine(s);if(!f){bad++;continue}n++;evs.push({node:String(f.node||name),lc:+f.lc||0,t:Date.parse(f.time)||0,msg:String(f.msg),lvl:String(f.level||'').toUpperCase(),f,raw:s})}per[orig||name]=n}
+  evs.sort((x,y)=>x.lc-y.lc||x.t-y.t||(x.node<y.node?-1:x.node>y.node?1:0));evs.forEach((e,i)=>e.i=i);
+  const nodes=[...new Set(evs.map(e=>e.node).filter(n=>n!=='collector'))].sort((a,b)=>a.localeCompare(b,'en',{numeric:true}));
+  const name=namer(nodes),multi=new Set(nodes.map(n=>name(n))).size!==nodes.length||name(nodes[0]||'')===String(nodes[0]||'')&&nodes.length>1;
+  const dbg=evs.some(e=>e.msg==='SEND'||e.msg==='RECV'),snd=[],rcv=[];
+  for(const e of evs){const f=e.f;
+    if(dbg){if(e.msg==='SEND')snd.push({a:e.node,b:f.to,type:f.type,e});else if(e.msg==='RECV')rcv.push({a:f.from,b:e.node,type:f.type,e})}
+    else if(/^(MARK|TASK)_SENT$/.test(e.msg))snd.push({a:e.node,b:f.to,type:e.msg.slice(0,4),e});
+    else if(/^(MARK|TASK)_RECV$/.test(e.msg))rcv.push({a:f.from,b:e.node,type:e.msg.slice(0,4),e})}
+  const q={};for(const r of rcv)(q[r.a+'|'+r.b+'|'+r.type]??=[]).push(r);
+  const msgs=snd.filter(s=>nodes.includes(s.a)&&nodes.includes(s.b)).map(s=>{const r=(q[s.a+'|'+s.b+'|'+s.type]||[]).shift();return{a:s.a,b:s.b,type:s.type,cat:catOf(s.type),se:s.e,re:r?r.e:null}});
+  const snaps={},reports={};
+  for(const e of evs){const id=+e.f.snapshot;if(!id)continue;const s=snaps[id]??={id,saved:{},done:{},aborted:[],recorded:[],start:null};
+    if(e.msg==='STATE_SAVED'&&!s.saved[e.node])s.saved[e.node]=e;else if(e.msg==='SNAPSHOT_DONE')s.done[e.node]=e;else if(e.msg==='SNAPSHOT_ABORTED')s.aborted.push(e);
+    else if(e.msg==='RECORDED')s.recorded.push(e);else if(e.msg==='SNAPSHOT_START')s.start=e;else if(e.msg==='SNAPSHOT_REPORT')reports[id]=e.f}
+  for(const id of Object.keys(snaps))if(!Object.keys(snaps[id].saved).length&&!snaps[id].start)delete snaps[id];
+  const life={};
+  for(const n of nodes){const own=evs.filter(e=>e.node===n);life[n]={first:own[0],last:own.at(-1),end:null,why:'',count:own.length}}
+  for(const e of evs){const t=e.f['node#2'];
+    if(/^(STOP|LEFT)$/.test(e.msg)&&life[e.node]&&!life[e.node].end){life[e.node].end=e;life[e.node].why=e.msg==='LEFT'?'left':'stopped'}
+    if((e.msg==='NODE_DOWN'||e.msg==='NODE_LEFT')&&life[t]&&!life[t].end){life[t].end=e;life[t].why=e.msg==='NODE_LEFT'?'left':'failed'}}
+  const leaders=evs.filter(e=>e.msg==='LEADER_ELECTED'),rollbacks=evs.filter(e=>e.msg==='ROLLBACK_START');
+  const flags=[],snapE={};
+  for(const s of Object.values(snaps)){const e=s.start||Object.values(s.saved).sort((p,r)=>p.i-r.i)[0];snapE[s.id]=e;if(e)flags.push({kind:'snap',id:s.id,e,label:'#'+s.id,col:'--mark'})}
+  for(const[n,l]of Object.entries(life))if(l.end)flags.push({kind:'ev',e:l.end,label:name(n)+(l.why==='left'?' left':' down'),col:l.why==='left'?'--faint':'--red',line:l.why!=='left',tip:`${n} ${l.why==='left'?'left the system':l.why==='stopped'?'stopped':'was declared dead'}`});
+  for(const e of rollbacks)flags.push({kind:'ev',e,label:'rollback',col:'--ctl',line:1,tip:`Rollback to snapshot #${e.f.snapshot??'?'}, epoch ${e.f.epoch??'?'}`});
+  for(const e of evs)if(e.msg==='JOINED')flags.push({kind:'ev',e,label:name(e.node)+' joined',col:'--faint',tip:`${e.node} joined`});
+  flags.sort((p,r)=>p.e.i-r.e.i);
+  const maxLc=evs.reduce((m,e)=>Math.max(m,e.lc),1),ts=evs.map(e=>e.t).filter(Boolean),t0=ts.length?Math.min(...ts):0,t1=ts.length?Math.max(...ts):1;
+  return{evs,nodes,name,multi,msgs,dbg,snaps,snapE,reports,life,leaders,rollbacks,flags,maxLc,t0,t1,files:files.length,per,bad,hasCol:evs.some(e=>e.node==='collector')}}
+
+/* ---------- time axis ---------- */
+const X=e=>S.mode==='lc'?e.lc:e.t;
+const dom=()=>S.mode==='lc'?{a:0,b:D.maxLc+1}:{a:D.t0-(D.t1-D.t0)*.01,b:D.t1+(D.t1-D.t0)*.01+1};
+const fmtT=v=>S.mode==='lc'?String(Math.round(v)):'+'+((v-D.t0)/1000).toFixed((S.view.b-S.view.a)<5000?2:1)+' s';
+const fmtD=d=>S.mode==='lc'?`${d>=0?'+':'−'}${Math.abs(Math.round(d))}`:`${d>=0?'+':'−'}${(Math.abs(d)/1000).toFixed(2)} s`;
+function setView(a,b){const w=Math.max(S.mode==='lc'?3:20,b-a);S.view={a,b:a+w};draw();overview();rangeLabel()}
+let anim=0;
+function goView(a,b){cancelAnimationFrame(anim);if(RM.matches){setView(a,b);return}const a0=S.view.a,b0=S.view.b,t0=performance.now();
+  const step=now=>{const k=Math.min(1,(now-t0)/280),e=1-(1-k)**3;setView(a0+(a-a0)*e,b0+(b-b0)*e);if(k<1)anim=requestAnimationFrame(step)};anim=requestAnimationFrame(step)}
+function rangeLabel(){if(!D)return;$('rng').textContent=S.mode==='lc'?`lc ${Math.max(0,Math.round(S.view.a))} to ${Math.round(S.view.b)}`:`${fmtT(S.view.a)} to ${fmtT(S.view.b)}`}
+function inflight(s){return D.msgs.filter(m=>(m.cat==='task'||m.cat==='wreq')&&m.re&&s.saved[m.a]&&s.saved[m.b]&&m.se.lc<s.saved[m.a].lc&&m.re.lc>s.saved[m.b].lc)}
+const selT=()=>{const s=S.sel;return!s?null:s.kind==='ev'?X(s.e):s.kind==='msg'?X(s.m.se):D.snapE[s.id]?X(D.snapE[s.id]):snapT(s.id)};
+const snapT=id=>{const v=Object.values(D.snaps[id]?.saved||{}).map(X);return v.length?Math.min(...v):null};
+
+/* ---------- load ---------- */
+function load(files,opt={}){
+  D=build(files);nm=D.name;S.focus='';S.sel=null;S.snap=null;S.hover=null;S.pin=null;laneKey='';
+  document.documentElement.style.setProperty('--nc',D.multi?'11.5em':'6.2em');
+  $('dset').textContent=opt.label||(files.length===1?files[0][0]+'.log':`${files.length} log files`);
+  $('status').textContent=opt.note||`${D.evs.length.toLocaleString('en')} lines from ${D.files} file${D.files===1?'':'s'}`;
+  const warn=[],empt=Object.entries(D.per).filter(([,n])=>!n).map(([k])=>k);
+  if(empt.length)warn.push(`${empt.length===1?'One file has':empt.length+' files have'} no lines in the node log format and ${empt.length===1?'was':'were'} skipped: ${empt.join(', ')}.`);
+  if(D.bad&&!empt.length)warn.push(`${D.bad.toLocaleString('en')} lines could not be read and were skipped.`);
+  if(D.evs.length&&!D.dbg&&!opt.sample)warn.push('These logs have no debug lines, so only TASK and MARK arrows can be drawn. Start the nodes with -v to see every message.');
+  if(D.evs.length&&!D.hasCol&&!opt.sample)warn.push('collector.log is not among the files, so snapshot totals cannot be checked.');
+  $('noticeText').textContent=warn.join(' ');$('notice').hidden=!warn.length;
+  $('empty').style.display=D.evs.length?'none':'grid';
+  const d=dom();S.view={a:d.a,b:d.b};
+  verdict();chips();draw();overview();rangeLabel();inspector();topo();renderCon();renderSnaps();renderNodes()}
+function verdict(){
+  if(!D.evs.length){$('verdict').textContent='No log lines found';$('sub').textContent='Open the files from the logs folder, or drop them on the page.';return}
+  const reps=Object.values(D.reports).sort((a,b)=>a.snapshot-b.snapshot),last=reps.at(-1),tot=new Set(reps.map(r=>String(r.total)));
+  let h;
+  if(last&&last.terminated==='true')h=`Finished with ${last.solutions} solutions`+(reps.length>1?tot.size===1?`, and ${reps.length===2?'both':'all '+reps.length} snapshots agree on the total`:', but the snapshot totals differ':'');
+  else if(last)h=`Still running: ${last.solutions} of ${last.total} solutions counted at snapshot #${last.snapshot}`+(tot.size>1?', and the totals differ':'');
+  else h=`${D.nodes.length} nodes, no snapshot report in these logs`;
+  const p=[`${D.nodes.length} nodes`+(D.leaders.length?`, leader ${nm(D.leaders.at(-1).node)}`:'')];
+  const gone=D.nodes.filter(n=>D.life[n].end);
+  for(const n of gone){const l=D.life[n];p.push(`${nm(n)} ${l.why==='left'?'left':'failed'} at lc ${l.end.lc}`)}
+  if(D.rollbacks.length)p.push(`rolled back to snapshot #${D.rollbacks.at(-1).f.snapshot??'?'}`);
+  $('verdict').textContent=h;$('sub').textContent=p.join(', ').replace(/^./,c=>c.toUpperCase())+'.'}
+
+/* ---------- toolbar ---------- */
+const swatch=k=>`<svg width="18" height="10" aria-hidden="true"><line x1="1" y1="5" x2="17" y2="5" stroke="var(--${k})" stroke-width="2"${DASH[k]?` stroke-dasharray="${DASH[k]}"`:''}/></svg>`;
+function chips(){const cnt={};for(const m of D.msgs)cnt[m.cat]=(cnt[m.cat]||0)+1;
+  $('chips').innerHTML=CATS.map(([k,l,t])=>`<button class="chip" data-c="${k}" aria-pressed="${!!S.show[k]}" title="${esc(t)}">${swatch(k)}${l}<em>${(cnt[k]||0).toLocaleString('en')}</em></button>`).join('')}
+$('chips').addEventListener('click',e=>{const b=e.target.closest('.chip');if(!b)return;const k=b.dataset.c;S.show[k]=S.show[k]?0:1;b.setAttribute('aria-pressed',!!S.show[k]);keep();draw()});
+$('mk').checked=S.markers;$('mk').addEventListener('change',()=>{S.markers=$('mk').checked;keep();draw()});
+function setMode(m){if(!D||S.mode===m)return;const a=S.view.a,b=S.view.b,old=S.mode;S.mode=m;S.pin=null;$('mLc').setAttribute('aria-pressed',m==='lc');$('mWall').setAttribute('aria-pressed',m==='wall');
+  const inR=D.evs.filter(e=>{const v=old==='lc'?e.lc:e.t;return v>=a&&v<=b}).map(X),d=dom();S.view=inR.length>1?{a:Math.min(...inR),b:Math.max(...inR)+1}:{a:d.a,b:d.b};keep();draw();overview();rangeLabel();topo()}
+$('mLc').addEventListener('click',()=>setMode('lc'));$('mWall').addEventListener('click',()=>setMode('wall'));
+$('mLc').setAttribute('aria-pressed',S.mode==='lc');$('mWall').setAttribute('aria-pressed',S.mode==='wall');
+const zoom=(k,p=.5)=>{const{a,b}=S.view,at=a+(b-a)*p,w=(b-a)*k;setView(at-w*p,at-w*p+w)};
+$('zin').addEventListener('click',()=>D&&zoom(.7));$('zout').addEventListener('click',()=>D&&zoom(1/.7));
+const fit=()=>{if(!D)return;const d=dom();goView(d.a,d.b)};$('fit').addEventListener('click',fit);
+function jump(dir){if(!D||!D.flags.length)return;const fs=D.flags,s=S.sel;let i=fs.findIndex(f=>f.kind==='snap'?s?.kind==='snap'&&s.id===f.id:s?.kind==='ev'&&s.e===f.e);
+  if(i>=0)i+=dir;else{const r=selT()??(S.view.a+S.view.b)/2;i=dir>0?fs.findIndex(f=>X(f.e)>r):fs.findLastIndex(f=>X(f.e)<r)}
+  if(i>=0&&i<fs.length)pickFlag(fs[i])}
+$('prev').addEventListener('click',()=>jump(-1));$('next').addEventListener('click',()=>jump(1));
+
+/* ---------- selection ---------- */
+function center(v,force){const w=S.view.b-S.view.a;if(force||v<S.view.a+w*.05||v>S.view.b-w*.05)goView(v-w/2,v+w/2);else draw()}
+function selectSnap(id){S.snap=id;S.sel={kind:'snap',id};const s=D.snaps[id],pts=[...Object.values(s.saved),...Object.values(s.done),...s.recorded].map(X);
+  if(pts.length){const a=Math.min(...pts),b=Math.max(...pts),p=Math.max(S.mode==='lc'?4:60,(b-a)*.35);goView(a-p,b+p)}else draw();
+  inspector();topo();renderSnaps()}
+function selectEv(e,force){S.sel={kind:'ev',e};center(X(e),force);inspector();topo();markCon()}
+function pickFlag(f){if(f.kind==='snap')selectSnap(f.id);else selectEv(f.e,true)}
+function clearSel(){S.sel=null;S.snap=null;draw();inspector();topo();markCon();renderSnaps()}
+$('clr').addEventListener('click',clearSel);
+
+/* ---------- diagram ---------- */
+const cv=$('cv'),fig=$('fig'),tip=$('tip'),lanesEl=$('lanes');let hits=[],fhits=[],geo=null,laneKey='';
+const HEAD=72,T=82;
+function draw(){
+  const W=fig.clientWidth,H=fig.clientHeight,dpr=devicePixelRatio||1;cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr);
+  const c=cv.getContext('2d');if(!c)return;c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,W,H);
+  if(!D||!D.nodes.length||!W||!H){geo=null;lanesEl.innerHTML='';laneKey='';return}
+  const narrow=W<600,L=narrow?78:D.multi?172:128,R=16,B=10,n=D.nodes.length,G=Math.max(28,(H-T-B)/n),{a,b}=S.view,x=v=>L+(v-a)/(b-a)*(W-L-R),Y={};
+  D.nodes.forEach((k,i)=>Y[k]=T+G*(i+.5));geo={L,R,G,W,H,x,Y,inv:px=>a+(px-L)/(W-L-R)*(b-a)};
+  const k={ink:C('--ink'),mu:C('--mu'),faint:C('--faint'),rule:C('--rule'),sunk:C('--sunk'),zebra:C('--zebra'),hi:C('--hi'),lane:C('--lane'),bg:C('--bg'),on:C('--on'),red:C('--red'),gold:C('--gold'),mark:C('--mark'),ctl:C('--ctl')};
+  const cc={};for(const[q]of CATS)cc[q]=C('--'+q);hits=[];fhits=[];
+  /* gutter, header rows, lane stripes */
+  c.fillStyle=k.sunk;c.fillRect(0,0,L,H);
+  D.nodes.forEach((nd,i)=>{const y=Y[nd];if(S.focus===nd){c.fillStyle=k.hi;c.fillRect(L,y-G/2,W-L,G)}else if(i%2){c.fillStyle=k.zebra;c.fillRect(L,y-G/2,W-L,G)}});
+  c.fillStyle=k.rule;c.fillRect(L-1,0,1,H);c.fillRect(0,HEAD,W,1);c.fillRect(L,24,W-L,1);c.fillRect(L,50,W-L,1);
+  c.textAlign='left';c.fillStyle=k.mu;c.font=`12px ${F}`;c.fillText(narrow?'Time':S.mode==='lc'?'Lamport time':'Seconds',12,16);c.fillText('Events',12,41);c.fillText('Leader',12,65);
+  /* ticks */
+  const span=b-a,raw=span/Math.max(2,Math.floor((W-L)/(narrow?70:96))),mag=10**Math.floor(Math.log10(raw)),step=[1,2,5,10].map(s=>s*mag).find(s=>s>=raw),base=S.mode==='lc'?0:D.t0;
+  c.textAlign='center';
+  for(let v=base+Math.ceil((a-base)/step)*step;v<=b;v+=step){const px=Math.round(x(v));if(px<L+8)continue;c.fillStyle=k.rule;c.fillRect(px,HEAD,1,H-HEAD);c.fillRect(px,19,1,5);c.fillStyle=k.mu;c.fillText(fmtT(v),px,15)}
+  /* leader band */
+  const ls=D.leaders;for(let i=0;i<ls.length;i++){const x1=Math.max(L,x(X(ls[i]))),x2=Math.min(W-R,i+1<ls.length?x(X(ls[i+1])):W-R);if(x2<=x1)continue;
+    c.fillStyle=k.ctl;c.globalAlpha=.16;c.fillRect(x1,55,x2-x1,13);c.globalAlpha=1;c.fillRect(x1,55,2,13);
+    if(x2-x1>70){c.fillStyle=k.ink;c.textAlign='left';c.font=`500 11.5px ${F}`;c.fillText(nm(ls[i].node),x1+8,65.5)}}
+  /* lanes */
+  for(const nd of D.nodes){const l=D.life[nd],y=Y[nd],f=S.focus===nd,dim=S.focus&&!f,xs=Math.max(L,x(X(l.first))),xe=Math.min(W-R,l.end?x(X(l.end)):W-R);
+    c.strokeStyle=f?k.ink:k.lane;c.globalAlpha=dim?.45:1;c.lineWidth=f?2:1.25;if(xe>xs){c.beginPath();c.moveTo(xs,y);c.lineTo(xe,y);c.stroke()}
+    if(l.end&&xe<W-R){c.setLineDash([2,4]);c.globalAlpha=.55;c.beginPath();c.moveTo(Math.max(xe,L),y);c.lineTo(W-R,y);c.stroke();c.setLineDash([])}c.globalAlpha=1}
+  /* event flags */
+  let lastR=-1e9;
+  for(const fl of D.flags){const px=x(X(fl.e));if(px<L-2||px>W-R+2)continue;const col=C(fl.col),on=(fl.kind==='snap'&&S.snap===fl.id)||(S.sel?.kind==='ev'&&S.sel.e===fl.e);
+    if(fl.line){c.strokeStyle=col;c.globalAlpha=.4;c.setLineDash([3,4]);c.lineWidth=1;c.beginPath();c.moveTo(px,HEAD+1);c.lineTo(px,H-B);c.stroke();c.setLineDash([]);c.globalAlpha=1}
+    c.fillStyle=col;c.fillRect(Math.round(px),29,1.5,19);c.beginPath();c.moveTo(px,29);c.lineTo(px+9,33);c.lineTo(px,37);c.closePath();c.fill();
+    c.font=`${on?600:500} 12px ${F}`;const tw=c.measureText(fl.label).width,fits=px+12>lastR+8&&px+14+tw<W;
+    if(fits){c.fillStyle=k.ink;c.textAlign='left';c.fillText(fl.label,px+12,42);if(on)c.fillRect(px+12,45,tw,1.5);lastR=px+14+tw}
+    fhits.push({fl,x1:px-5,x2:fits?px+14+tw:px+11})}
+  c.save();c.beginPath();c.rect(L,HEAD+1,W-L,H-HEAD);c.clip();
+  /* snapshot cut */
+  let inF=new Set();
+  if(S.snap&&D.snaps[S.snap]){const s=D.snaps[S.snap];inF=new Set(inflight(s));const pts=D.nodes.filter(nd=>s.saved[nd]).map(nd=>[x(X(s.saved[nd])),Y[nd]]);
+    if(pts.length){c.strokeStyle=k.red;c.lineWidth=1.75;c.setLineDash([6,4]);c.beginPath();c.moveTo(pts[0][0],HEAD+1);pts.forEach(p=>c.lineTo(p[0],p[1]));c.lineTo(pts.at(-1)[0],H);c.stroke();c.setLineDash([]);
+      c.font=`600 12px ${F}`;c.textAlign='left';const lx=pts[0][0]+6,lab=`cut #${s.id}`,w=c.measureText(lab).width+10;c.fillStyle=k.bg;c.fillRect(lx-5,HEAD+5,w,17);c.fillStyle=k.red;c.fillText(lab,lx,HEAD+18)}}
+  /* messages */
+  const sel=S.sel;
+  for(const m of D.msgs){if(!S.show[m.cat]&&!inF.has(m))continue;const ya=Y[m.a],yb=Y[m.b],x1=x(X(m.se)),x2=m.re?x(X(m.re)):x1+24;if(Math.max(x1,x2)<L||Math.min(x1,x2)>W)continue;
+    const on=sel?.kind==='msg'&&sel.m===m,dim=(S.focus&&S.focus!==m.a&&S.focus!==m.b)||(S.snap&&!inF.has(m)&&m.cat!=='mark'),y2=m.re?yb:ya+(yb-ya)*.4;
+    if(inF.has(m)){c.strokeStyle=k.gold;c.lineWidth=7;c.globalAlpha=.5;c.beginPath();c.moveTo(x1,ya);c.lineTo(x2,y2);c.stroke()}
+    c.globalAlpha=on?1:dim?.14:m.cat==='hb'?.7:1;c.strokeStyle=c.fillStyle=on?k.ink:cc[m.cat];c.lineWidth=on?2.5:m.cat==='task'||m.cat==='mark'?1.75:1.2;
+    if(!m.re)c.setLineDash([4,3]);c.beginPath();c.moveTo(x1,ya);c.lineTo(x2,y2);c.stroke();c.setLineDash([]);
+    const an=Math.atan2(y2-ya,x2-x1),hs=on?9:7;c.beginPath();c.moveTo(x2,y2);c.lineTo(x2-hs*Math.cos(an-.38),y2-hs*Math.sin(an-.38));c.lineTo(x2-hs*Math.cos(an+.38),y2-hs*Math.sin(an+.38));c.closePath();c.fill();
+    c.beginPath();c.arc(x1,ya,on?3:2,0,7);c.fill();c.globalAlpha=1;hits.push({kind:'msg',m,x1,y1:ya,x2,y2})}
+  /* markers */
+  if(S.markers)for(const e of D.evs){const y=Y[e.node];if(y==null)continue;const px=x(X(e));if(px<L-8||px>W+8)continue;c.globalAlpha=S.focus&&S.focus!==e.node?.3:1;let g=1;const h=Math.min(12,G*.36);
+    switch(e.msg){
+      case'STATE_SAVED':c.fillStyle=k.mark;c.fillRect(px-1.5,y-h,3,h*2);break;
+      case'SNAPSHOT_DONE':c.strokeStyle=k.mark;c.lineWidth=2;c.beginPath();c.moveTo(px-4,y-h+1);c.lineTo(px-1,y-h+4);c.lineTo(px+5,y-h-3);c.stroke();break;
+      case'SNAPSHOT_ABORTED':c.strokeStyle=k.red;c.lineWidth=2;c.beginPath();c.moveTo(px-4,y-h-4);c.lineTo(px+4,y-h+4);c.moveTo(px+4,y-h-4);c.lineTo(px-4,y-h+4);c.stroke();break;
+      case'STOP':case'LEFT':c.fillStyle=e.msg==='LEFT'?k.faint:k.red;c.beginPath();c.arc(px,y,6.5,0,7);c.fill();c.strokeStyle=k.bg;c.lineWidth=1.8;c.beginPath();c.moveTo(px-3,y-3);c.lineTo(px+3,y+3);c.moveTo(px+3,y-3);c.lineTo(px-3,y+3);c.stroke();break;
+      case'NODE_DOWN':case'NEIGHBOR_DOWN':c.strokeStyle=k.red;c.lineWidth=1.6;c.beginPath();c.arc(px,y,4.5,0,7);c.stroke();break;
+      case'SOLUTION':c.fillStyle=k.bg;c.beginPath();c.arc(px,y,5,0,7);c.fill();c.fillStyle=k.ink;c.beginPath();c.arc(px,y,3.4,0,7);c.fill();break;
+      case'LEADER_ELECTED':c.fillStyle=k.ctl;c.beginPath();for(let j=0;j<10;j++){const r=j%2?3:7,an=-Math.PI/2+j*Math.PI/5;c.lineTo(px+r*Math.cos(an),y-h-2+r*Math.sin(an))}c.closePath();c.fill();break;
+      case'ROLLBACK_APPLIED':case'ROLLBACK_START':c.strokeStyle=k.ctl;c.lineWidth=2;c.beginPath();c.arc(px,y,7,0,7);c.stroke();break;
+      case'EDGE_ADDED':c.fillStyle=k.ctl;c.fillRect(px-3.5,y-3.5,7,7);break;
+      case'RECORDED':c.fillStyle=k.gold;c.strokeStyle=k.ink;c.lineWidth=1;c.beginPath();c.moveTo(px,y-6);c.lineTo(px+6,y);c.lineTo(px,y+6);c.lineTo(px-6,y);c.closePath();c.fill();c.stroke();break;
+      default:g=0}
+    c.globalAlpha=1;if(g)hits.push({kind:'ev',e,x:px,y})}
+  if(sel?.kind==='ev'&&Y[sel.e.node]!=null){c.strokeStyle=k.ink;c.lineWidth=2;c.beginPath();c.arc(x(X(sel.e)),Y[sel.e.node],10.5,0,7);c.stroke()}
+  c.restore();
+  /* pinned and hover cursors */
+  const tag=(px,txt)=>{c.font=`500 11.5px ${F}`;const w=c.measureText(txt).width+12,lx=Math.max(L,Math.min(W-w-2,px-w/2));c.fillStyle=k.ink;c.fillRect(lx,3,w,18);c.fillStyle=k.on;c.textAlign='center';c.fillText(txt,lx+w/2,15.5)};
+  if(S.pin!=null){const px=x(S.pin);if(px>=L&&px<=W-R){c.fillStyle=k.ink;c.fillRect(Math.round(px),21,1.5,H-21);if(S.hover==null)tag(px,'pinned '+fmtT(S.pin))}}
+  if(S.hover!=null){const px=x(S.hover);if(px>=L&&px<=W-R){c.strokeStyle=k.mu;c.globalAlpha=.75;c.lineWidth=1;c.setLineDash([2,3]);c.beginPath();c.moveTo(px,21);c.lineTo(px,H);c.stroke();c.setLineDash([]);c.globalAlpha=1;
+    tag(px,fmtT(S.hover)+(S.pin!=null?`   Δ ${fmtD(S.hover-S.pin)}`:''))}}
+  layoutLanes()}
+function layoutLanes(){const g=geo,key=[g.L,g.H,g.G,S.focus,D.nodes.join()].join('|');if(key===laneKey)return;laneKey=key;const ld=D.leaders.at(-1)?.node,hh=Math.min(30,g.G);
+  lanesEl.style.width=g.L+'px';
+  lanesEl.innerHTML=D.nodes.map(n=>{const l=D.life[n],st=l.why==='left'?'gone':l.why?'dead':'';
+    return`<button type="button" class="lb" data-n="${esc(n)}" aria-pressed="${S.focus===n}" style="top:${(g.Y[n]-hh/2).toFixed(1)}px;height:${hh}px" title="${esc(n)}${l.why?', '+l.why:''}${n===ld?', leader':''}. Click to follow this node."><i class="st ${st}"></i><span>${esc(nm(n))}</span>${n===ld&&g.L>100?'<em>leader</em>':''}</button>`}).join('')}
+lanesEl.addEventListener('click',e=>{const b=e.target.closest('.lb');if(b)focusNode(b.dataset.n)});
+function focusNode(n){S.focus=S.focus===n?'':n;draw();renderCon();renderNodes()}
+function nearest(mx,my){let best=null,bd=70;
+  for(const h of hits){let d;if(h.kind==='ev')d=(h.x-mx)**2+(h.y-my)**2-14;else{const dx=h.x2-h.x1,dy=h.y2-h.y1,l=dx*dx+dy*dy||1,t=Math.max(0,Math.min(1,((mx-h.x1)*dx+(my-h.y1)*dy)/l));d=(h.x1+t*dx-mx)**2+(h.y1+t*dy-my)**2}
+    if(d<bd){bd=d;best=h}}return best}
+const flagAt=mx=>fhits.find(h=>mx>=h.x1&&mx<=h.x2)||null;
+function tipHTML(h){if(h.fl){const f=h.fl;return`<b>${esc(f.kind==='snap'?`Snapshot #${f.id}`:f.label)}</b>\n${esc(f.kind==='snap'?`started by ${D.snaps[f.id].start?.node||'?'} at lc ${f.e.lc}`:f.tip||f.e.msg)}\nClick to select`}
+  if(h.kind==='ev')return`<b>${esc(h.e.msg)}</b>  ${esc(nm(h.e.node))}, lc ${h.e.lc}\n${esc(detail(h.e.f).slice(0,140))}`;
+  const m=h.m;return`<b>${esc(m.type)}</b>  ${esc(nm(m.a))} to ${esc(nm(m.b))}\nsent at lc ${m.se.lc}, `+(m.re?`received at lc ${m.re.lc}`:'never received')}
+let drag=null;
+const pos=ev=>{const r=cv.getBoundingClientRect();return[ev.clientX-r.left,ev.clientY-r.top,r]};
+cv.addEventListener('pointerdown',ev=>{if(!D||ev.button>0)return;cv.setPointerCapture(ev.pointerId);drag={x:ev.clientX,a:S.view.a,b:S.view.b,moved:false}});
+cv.addEventListener('pointermove',ev=>{if(!geo)return;const[mx,my,r]=pos(ev);
+  if(drag){const dx=ev.clientX-drag.x;if(Math.abs(dx)>3){drag.moved=true;fig.classList.add('drag')}if(drag.moved){const d=dx/(geo.W-geo.L-geo.R)*(drag.b-drag.a);S.view={a:drag.a-d,b:drag.b-d};S.hover=null;tip.style.display='none';draw();overview();rangeLabel();return}}
+  S.hover=mx>geo.L&&mx<geo.W-geo.R?geo.inv(mx):null;
+  let h=null;if(mx>geo.L){if(my>24&&my<50)h=flagAt(mx);else if(my>HEAD)h=nearest(mx,my)}
+  draw();topo(true);cv.style.cursor=(my<24&&mx>geo.L)||h?'pointer':'';
+  if(h){tip.innerHTML=tipHTML(h);tip.style.display='block';const tw=tip.offsetWidth,th=tip.offsetHeight;tip.style.left=Math.max(4,Math.min(mx+14,r.width-tw-4))+'px';tip.style.top=(my+16+th>r.height?my-th-10:my+16)+'px'}else tip.style.display='none'});
+cv.addEventListener('pointerup',ev=>{if(!drag)return;const moved=drag.moved;drag=null;fig.classList.remove('drag');if(moved||!geo)return;const[mx,my]=pos(ev);
+  if(mx<=geo.L)return;
+  if(my<24){S.pin=S.pin!=null&&Math.abs(geo.x(S.pin)-mx)<8?null:geo.inv(mx);draw();return}
+  if(my<50){const f=flagAt(mx);if(f)pickFlag(f.fl);return}
+  const h=nearest(mx,my);S.sel=h?(h.kind==='ev'?{kind:'ev',e:h.e}:{kind:'msg',m:h.m}):S.snap?{kind:'snap',id:S.snap}:null;draw();inspector();topo();markCon()});
+cv.addEventListener('pointercancel',()=>{drag=null;fig.classList.remove('drag')});
+cv.addEventListener('pointerleave',()=>{S.hover=null;tip.style.display='none';if(D){draw();topo()}});
+fig.addEventListener('wheel',ev=>{if(!geo)return;ev.preventDefault();const r=cv.getBoundingClientRect(),p=Math.min(1,Math.max(0,(ev.clientX-r.left-geo.L)/(geo.W-geo.L-geo.R)));
+  if(ev.shiftKey||Math.abs(ev.deltaX)>Math.abs(ev.deltaY)){const d=(ev.deltaX||ev.deltaY)/geo.W*(S.view.b-S.view.a);setView(S.view.a+d,S.view.b+d)}else zoom(ev.deltaY>0?1.2:1/1.2,p)},{passive:false});
+fig.addEventListener('keydown',ev=>{if(!D||ev.target.closest('.lb'))return;const w=S.view.b-S.view.a,f={'+':()=>zoom(.7),'=':()=>zoom(.7),'-':()=>zoom(1/.7),ArrowLeft:()=>setView(S.view.a-w*.15,S.view.b-w*.15),ArrowRight:()=>setView(S.view.a+w*.15,S.view.b+w*.15),'0':fit,Home:fit}[ev.key];if(f){ev.preventDefault();f()}});
+function detail(f){return Object.entries(f).filter(([k])=>!['time','level','msg','node','lc'].includes(k)).map(([k,v])=>`${k.replace(/#2/g,'')}=${Array.isArray(v)?'['+v.join(' ')+']':v}`).join(' ')}
+
+/* ---------- overview ---------- */
+const ov=$('ov');let ovDrag=null;
+function overview(){const W=ov.clientWidth,H=ov.clientHeight,dpr=devicePixelRatio||1;ov.width=Math.round(W*dpr);ov.height=Math.round(H*dpr);const c=ov.getContext('2d');if(!c)return;c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,W,H);if(!D||!D.evs.length||!W)return;
+  const d=dom(),x=v=>(v-d.a)/(d.b-d.a)*W,bins=new Array(Math.max(20,Math.floor(W/3))).fill(0);for(const e of D.evs){const i=Math.floor((X(e)-d.a)/(d.b-d.a)*bins.length);if(i>=0&&i<bins.length)bins[i]++}
+  const mx=Math.max(...bins,1),bw=W/bins.length;c.fillStyle=C('--lane');bins.forEach((v,i)=>{if(!v)return;const h=Math.sqrt(v/mx)*(H-14);c.fillRect(i*bw,H-3-h,Math.max(1,bw-1),h)});
+  c.fillStyle=C('--mark');for(const s of Object.values(D.snaps)){const v=snapT(s.id);if(v!=null)c.fillRect(x(v)-1,2,2.5,9)}
+  c.fillStyle=C('--red');for(const l of Object.values(D.life))if(l.end&&l.why!=='left')c.fillRect(x(X(l.end))-1,2,2.5,9);
+  const x1=x(S.view.a),x2=x(S.view.b),ink=C('--ink');c.fillStyle=ink;c.globalAlpha=.07;c.fillRect(x1,0,x2-x1,H);c.globalAlpha=1;c.strokeStyle=ink;c.lineWidth=1.5;c.strokeRect(x1+.75,.75,Math.max(3,x2-x1-1.5),H-1.5)}
+const ovv=ev=>{const r=ov.getBoundingClientRect(),d=dom();return d.a+(ev.clientX-r.left)/r.width*(d.b-d.a)};
+ov.addEventListener('pointerdown',ev=>{if(!D)return;ov.setPointerCapture(ev.pointerId);const v=ovv(ev),w=S.view.b-S.view.a;if(v<S.view.a||v>S.view.b)setView(v-w/2,v+w/2);ovDrag={v:ovv(ev),a:S.view.a}});
+ov.addEventListener('pointermove',ev=>{if(!ovDrag)return;const d=ovv(ev)-ovDrag.v,w=S.view.b-S.view.a;setView(ovDrag.a+d,ovDrag.a+d+w)});
+ov.addEventListener('pointerup',()=>ovDrag=null);ov.addEventListener('pointercancel',()=>ovDrag=null);ov.addEventListener('dblclick',fit);
+
+/* ---------- details ---------- */
+const kv=rows=>`<dl class="kv">${rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl>`;
+const wall=t=>t?new Date(t).toLocaleTimeString('en-GB',{hour12:false})+'.'+String(t%1000).padStart(3,'0'):'–';
+function stateOf(id){const q=D.snaps[id],r=D.reports[id];return r?(r.terminated==='true'?['ok','Terminated']:['ok','Complete']):q.aborted.length?['bad','Aborted']:['','Partial']}
+const stIcon=c=>c==='ok'?'<svg width="12" height="12" aria-hidden="true"><path d="M1.5 6.5l3 3 6-7" stroke="currentColor" stroke-width="1.8" fill="none"/></svg>':c==='bad'?'<svg width="12" height="12" aria-hidden="true"><path d="M2 2l8 8m0-8-8 8" stroke="currentColor" stroke-width="1.8"/></svg>':'<svg width="12" height="12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="1.8"/></svg>';
+function inspector(){const el=$('insp'),s=S.sel;$('clr').hidden=!s&&!S.snap;
+  if(!D){el.innerHTML='';return}
+  if(!s){$('dTitle').textContent='Run';const L=Object.values(D.life),down=L.filter(l=>l.why&&l.why!=='left').length,left=L.filter(l=>l.why==='left').length,lost=D.msgs.filter(m=>!m.re).length;
+    el.innerHTML=kv([['Nodes',`${D.nodes.length}, ${D.nodes.length-down-left} alive at the end`],['Log lines',D.evs.length.toLocaleString('en')+(D.dbg?'':', no debug lines')],['Files',D.files],['Lamport span',D.maxLc.toLocaleString('en')],['Wall time',D.t1>D.t0?((D.t1-D.t0)/1000).toFixed(1)+' s':'–'],['Messages',`${D.msgs.length.toLocaleString('en')}`+(lost?`, ${lost} never received`:'')],['Snapshots',Object.keys(D.snaps).length],['Failures',down],...(left?[['Left',left]]:[]),['Leader changes',D.leaders.length],['Rollbacks',D.rollbacks.length]])+
+      `<p class="note">Click an arrow, a marker or a flag to inspect it. Click a node name to follow one node. Press <kbd>?</kbd> for shortcuts.</p>`;return}
+  if(s.kind==='msg'){const m=s.m,cs=Object.values(D.snaps).find(q=>inflight(q).includes(m));$('dTitle').textContent=`${m.type} message`;
+    el.innerHTML=`<div class="ih">${swatch(m.cat)}<span>${esc(nm(m.a))} to ${esc(nm(m.b))}</span></div>`+kv([['From',esc(m.a)],['To',esc(m.b)],['Sent','lc '+m.se.lc+', '+wall(m.se.t)],['Received',m.re?'lc '+m.re.lc+', '+wall(m.re.t):'never received'],['Delay',m.re?`${m.re.lc-m.se.lc} lc`+(m.se.t&&m.re.t?`, ${m.re.t-m.se.t} ms`:''):'–'],...(m.se.f.count?[['Boards',esc(m.se.f.count)]]:[]),...(cs?[['Snapshot',`In flight across the cut of #${cs.id}, so it belongs to the state of channel ${esc(nm(m.a))} to ${esc(nm(m.b))}`]]:[])])+`<div class="raw">${esc(m.se.raw)}${m.re?'\n'+esc(m.re.raw):''}</div>`;return}
+  if(s.kind==='ev'){const e=s.e;$('dTitle').textContent=e.msg;
+    el.innerHTML=kv([['Node',esc(e.node)],['Level',esc(e.lvl||'–')],['Lamport time',e.lc],['Wall clock',wall(e.t)],...Object.entries(e.f).filter(([k])=>!['time','level','msg','node','lc'].includes(k)).map(([k,v])=>[k.replace(/#2/g,''),esc(Array.isArray(v)?v.join(', '):v)])])+`<div class="raw">${esc(e.raw)}</div><div class="acts"><button class="btn sm" id="inLog">Show in events</button></div>`;
+    $('inLog').addEventListener('click',()=>showInLog(e));return}
+  const q=D.snaps[s.id],r=D.reports[s.id],fl=inflight(q),[sc,sl]=stateOf(s.id),sv=Object.values(q.saved).map(e=>e.lc),dn=Object.values(q.done).map(e=>e.lc);
+  const flT=fl.filter(m=>m.type==='TASK').length,recT=q.recorded.filter(e=>e.f.type==='TASK').length;
+  $('dTitle').textContent=`Snapshot #${s.id}`;
+  el.innerHTML=kv([['State',`<span class="state ${sc}">${stIcon(sc)}${sl}</span>`],['Initiator',q.start?esc(q.start.node):'–'],['Saved states',`${sv.length} of ${D.nodes.length} nodes`],['Duration',sv.length&&dn.length?`lc ${Math.min(...sv)} to ${Math.max(...dn)}`:'–'],
+    ['Crossing the cut',`${flT} TASK message${flT===1?'':'s'} in the logs`],['Recorded',D.dbg?`${recT} TASK message${recT===1?'':'s'} by the nodes, `+(recT===flT?'<span class="ok">matches the logs</span>':'<span class="bad">differs from the logs</span>'):'not logged without -v'],
+    ...(r?[['Solutions',`${esc(r.solutions)} found, ${esc(r.remaining)} boards left`],['Boards in channels',esc(r.inChannels??'–')],['Total',esc(r.total)],['Epoch',esc(r.epoch??'0')]]:[]),...(q.aborted.length?[['Aborted',`<span class="bad">${esc(q.aborted.map(e=>nm(e.node)+(e.f.reason?' ('+e.f.reason+')':'')).join(', '))}</span>`]]:[])])+
+    `<table class="mini"><thead><tr><th>Node</th><th class="n">Saved at</th><th class="n">Pending</th><th class="n">Done at</th></tr></thead><tbody>${D.nodes.map(n=>{const a=q.saved[n],b=q.done[n];return`<tr><td>${esc(nm(n))}</td><td class="n">${a?a.lc:'–'}</td><td class="n">${a?esc(a.f.pending??'–'):'–'}</td><td class="n">${b?b.lc:'–'}</td></tr>`}).join('')}</tbody></table>`}
+
+/* ---------- topology ---------- */
+function topoState(Tm){const nb={},alive={};let leader='';
+  for(const e of D.evs){if(X(e)>Tm)break;if(e.node==='collector')continue;const n=e.node,f=e.f;nb[n]??=new Set();
+    if(e.msg==='START'){alive[n]=true;nb[n]=new Set(list(f.neighbors))}else if(e.msg==='TOPOLOGY')nb[n]=new Set(list(f.neighbors));
+    else if(e.msg==='EDGE_ADDED')nb[n].add(f.with);else if(e.msg==='NEIGHBOR_DOWN')nb[n].delete(f['node#2']);else if(e.msg==='JOINED')alive[n]=true;
+    else if(e.msg==='LEADER_ELECTED')leader=n;else if(/^(STOP|LEFT)$/.test(e.msg))alive[n]=false;else if((e.msg==='NODE_DOWN'||e.msg==='NODE_LEFT')&&f['node#2'])alive[f['node#2']]=false}
+  return{nb,alive,leader}}
+function topo(hoverOnly){if(!D)return;if(hoverOnly&&S.hover==null)return;
+  const st=selT(),Tm=S.hover!=null?S.hover:st!=null?st:dom().b,why=S.hover!=null?'at the cursor':st!=null?'at the selection':'at the end';
+  $('tat').textContent=(S.mode==='lc'?'lc '+Math.round(Tm):fmtT(Tm))+', '+why;
+  const s=$('tsvg'),W=s.clientWidth,H=s.clientHeight;if(!W||!H)return;const{nb,alive,leader}=topoState(Tm),N=D.nodes,R=Math.max(36,Math.min(W,H)/2-34),P={};
+  N.forEach((n,i)=>{const an=-Math.PI/2+i*2*Math.PI/N.length;P[n]=[W/2+(N.length>1?R*Math.cos(an):0),H/2+(N.length>1?R*Math.sin(an):0)]});
+  const seen=new Set();let h='';
+  for(const n of N){if(alive[n]===false||!nb[n])continue;for(const m of nb[n]){if(!P[m]||alive[m]===false)continue;const key=[n,m].sort().join();if(seen.has(key))continue;seen.add(key);h+=`<line x1="${P[n][0].toFixed(1)}" y1="${P[n][1].toFixed(1)}" x2="${P[m][0].toFixed(1)}" y2="${P[m][1].toFixed(1)}" stroke="var(--mu)" stroke-width="1.5"/>`}}
+  for(const n of N){const[x,y]=P[n],d=alive[n]===false,u=alive[n]===undefined,ld=n===leader&&!d,f=n===S.focus,lab=String(nm(n)).split(':').pop();
+    h+=`<g opacity="${u?.35:1}"><title>${esc(n)}${d?', gone':''}${ld?', leader':''}</title>${ld?`<circle cx="${x}" cy="${y}" r="24" fill="none" stroke="var(--ctl)" stroke-width="2.5"/>`:''}<circle cx="${x}" cy="${y}" r="18" fill="${f?'var(--hi)':'var(--bg)'}" stroke="${d?'var(--red)':'var(--ink)'}" stroke-width="${f?2:1.25}"${d?' stroke-dasharray="3 3"':''}/><text x="${x}" y="${y+4}" text-anchor="middle" font-size="12" font-weight="600" font-family="Inter,system-ui,sans-serif" fill="${d?'var(--red)':'var(--ink)'}">${esc(lab.slice(-5))}</text></g>`}
+  s.innerHTML=h;
+  const al=N.filter(n=>alive[n]),gn=N.filter(n=>alive[n]===false);
+  $('tinfo').textContent=`Leader ${leader?nm(leader):'not elected yet'}. ${al.length} alive`+(gn.length?`, gone: ${gn.map(nm).join(', ')}`:'')+`. ${seen.size} edge${seen.size===1?'':'s'}.`}
+
+/* ---------- events, snapshots, nodes ---------- */
+const KIND=m=>/DOWN|ABORT|^STOP|^LEFT|FAIL|REJECT|STALE/.test(m)?'k-fail':/MARK|SNAPSHOT|STATE_SAVED|RECORDED/.test(m)?'k-mark':/LEADER|ELECTION|COORDINATOR|OK_RECV|ROLLBACK|JOIN|EDGE|TOPOLOGY|NODE_UP|LEAVE|WORK_HANDED/.test(m)?'k-ctl':/TASK|COMPUTE|WORK/.test(m)?'k-task':m==='SOLUTION'?'k-gold':'';
+function renderCon(){if(!D)return;const q=$('q').value.trim().toLowerCase(),rng=$('inRange').checked,dbg=$('showDbg').checked;
+  const rows=D.evs.filter(e=>(dbg||e.lvl!=='DEBUG')&&(!S.focus||e.node===S.focus)&&(!q||e.raw.toLowerCase().includes(q))&&(!rng||(X(e)>=S.view.a&&X(e)<=S.view.b)));
+  $('nCon').textContent=rows.length.toLocaleString('en');const cap=rows.slice(0,1000),sid=S.sel?.kind==='ev'?S.sel.e.i:-1;
+  $('pCon').innerHTML=(cap.map(e=>`<div class="row ${KIND(e.msg)}${e.lvl==='DEBUG'?' dbg':''}${e.i===sid?' on':''}" data-i="${e.i}"><span class="c">${e.lc}</span><span>${esc(nm(e.node))}</span><span>${esc(e.msg)}</span><span class="d">${esc(detail(e.f))}</span></div>`).join('')||`<p class="pfoot">No line matches${S.focus?` for ${esc(nm(S.focus))}`:''}. Clear the filter${S.focus?', click the node name again':''} or turn on debug lines.</p>`)+
+    (rows.length>1000?`<p class="pfoot">Showing the first 1,000 of ${rows.length.toLocaleString('en')} lines. Narrow the filter or turn on Visible range only.</p>`:'')}
+function markCon(){for(const r of $('pCon').querySelectorAll('.row.on'))r.classList.remove('on');if(S.sel?.kind==='ev'){const r=$('pCon').querySelector(`[data-i="${S.sel.e.i}"]`);if(r){r.classList.add('on');r.scrollIntoView({block:'nearest'})}}}
+function showInLog(e){tab('con');if(!$('pCon').querySelector(`[data-i="${e.i}"]`)){$('q').value='';$('inRange').checked=false;if(e.lvl==='DEBUG')$('showDbg').checked=true;if(S.focus&&S.focus!==e.node)S.focus='';renderCon();draw()}markCon()}
+$('pCon').addEventListener('click',ev=>{const r=ev.target.closest('.row');if(r)selectEv(D.evs[+r.dataset.i],false)});
+let qt=0;$('q').addEventListener('input',()=>{clearTimeout(qt);qt=setTimeout(renderCon,120)});
+for(const id of['inRange','showDbg'])$(id).addEventListener('change',renderCon);
+function renderSnaps(){if(!D)return;const ids=Object.keys(D.snaps).map(Number).sort((a,b)=>a-b);$('nSnap').textContent=ids.length;
+  const tots=new Set(Object.values(D.reports).map(r=>String(r.total)));
+  $('pSnap').innerHTML=ids.length?`<table class="tbl"><thead><tr><th>Snapshot</th><th>State</th><th>Initiator</th><th class="n">Saved</th><th>Solutions</th><th class="n">Boards left</th><th class="n" title="Boards recorded in channel states">In channels</th><th class="n">Total</th><th class="n">Epoch</th></tr></thead><tbody>${ids.map(id=>{const q=D.snaps[id],r=D.reports[id],[sc,sl]=stateOf(id),t=+(r?.total)||0,so=+(r?.solutions)||0;
+    return`<tr data-s="${id}" tabindex="0" aria-current="${S.snap===id}"><td>#${id}</td><td><span class="state ${sc}">${stIcon(sc)}${sl}</span></td><td>${q.start?esc(nm(q.start.node)):'–'}</td><td class="n">${Object.keys(q.saved).length} of ${D.nodes.length}</td><td>${r?`<span class="bar"><i style="width:${t?Math.min(100,so/t*100):0}%"></i></span>${so} of ${t}`:'–'}</td><td class="n">${r?esc(r.remaining):'–'}</td><td class="n">${r?esc(r.inChannels??'–'):'–'}</td><td class="n">${r?esc(r.total):'–'}</td><td class="n">${r?esc(r.epoch??'0'):'–'}</td></tr>`}).join('')}</tbody></table>`+
+    `<p class="pfoot">${!tots.size?'No SNAPSHOT_REPORT lines. Add collector.log to the files you open to check the totals.':tots.size===1?'Every report gives the same total, so no board was lost or counted twice.':'<span class="bad">The totals differ between reports: a board was lost or counted twice.</span>'}</p>`:'<p class="pfoot">No snapshot in these logs. Take one with POST /snapshot on any node.</p>'}
+function rowAct(pane,sel,fn){$(pane).addEventListener('click',e=>{const r=e.target.closest(sel);if(r)fn(r)});$(pane).addEventListener('keydown',e=>{const r=e.target.closest(sel);if(r&&(e.key==='Enter'||e.key===' ')){e.preventDefault();fn(r)}})}
+rowAct('pSnap','tr[data-s]',r=>{const id=+r.dataset.s;S.snap===id?clearSel():selectSnap(id)});
+function renderNodes(){if(!D)return;const ld=D.leaders.at(-1)?.node;$('nNode').textContent=D.nodes.length;
+  $('pNode').innerHTML=`<table class="tbl"><thead><tr><th>Node</th><th>Status</th><th>Role</th><th class="n">Lines</th><th class="n">First lc</th><th class="n">Last lc</th></tr></thead><tbody>${D.nodes.map(n=>{const l=D.life[n],st=l.why==='left'?['','Left at lc '+l.end.lc]:l.why?['bad',(l.why==='stopped'?'Stopped':'Failed')+' at lc '+l.end.lc]:['ok','Alive'];
+    return`<tr data-n="${esc(n)}" tabindex="0" aria-current="${S.focus===n}"><td>${esc(n)}</td><td><span class="state ${st[0]}">${stIcon(st[0])}${st[1]}</span></td><td>${n===ld?'Leader':'Member'}</td><td class="n">${l.count.toLocaleString('en')}</td><td class="n">${l.first?.lc??'–'}</td><td class="n">${l.last?.lc??'–'}</td></tr>`}).join('')}</tbody></table><p class="pfoot">Click a node to follow it in the diagram and in the events.</p>`}
+rowAct('pNode','tr[data-n]',r=>focusNode(r.dataset.n));
+
+/* ---------- tabs, splitter, help ---------- */
+const TABS={con:['tCon','pCon'],snap:['tSnap','pSnap'],node:['tNode','pNode']};
+function tab(t){S.tab=t;for(const[k,[b,p]]of Object.entries(TABS)){$(b).setAttribute('aria-selected',k===t);$(b).tabIndex=k===t?0:-1;$(p).hidden=k!==t}$('conCtl').hidden=t!=='con';keep()}
+for(const[k,[b]]of Object.entries(TABS))$(b).addEventListener('click',()=>tab(k));
+$('tabl').addEventListener('keydown',e=>{const ks=Object.keys(TABS),i=ks.indexOf(S.tab),d=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0;if(!d)return;const t=ks[(i+d+ks.length)%ks.length];tab(t);$(TABS[t][0]).focus()});
+const app=$('app'),setBh=v=>{bh=Math.round(Math.max(120,Math.min(innerHeight*.6,v)));app.style.setProperty('--bh',bh+'px')};setBh(bh);
+let sp=null;const split=$('split');
+split.addEventListener('pointerdown',e=>{split.setPointerCapture(e.pointerId);sp={y:e.clientY,h:bh}});
+split.addEventListener('pointermove',e=>{if(sp)setBh(sp.h-(e.clientY-sp.y))});
+split.addEventListener('pointerup',()=>{sp=null;keep()});
+split.addEventListener('dblclick',()=>{setBh(250);keep()});
+split.addEventListener('keydown',e=>{const d=e.key==='ArrowUp'?24:e.key==='ArrowDown'?-24:0;if(d){e.preventDefault();setBh(bh+d);keep()}});
+const keysEl=$('keys'),help=$('help');
+const showKeys=v=>{keysEl.hidden=!v;help.setAttribute('aria-expanded',v)};
+help.addEventListener('click',e=>{e.stopPropagation();showKeys(keysEl.hidden)});
+document.addEventListener('click',e=>{if(!keysEl.hidden&&!keysEl.contains(e.target))showKeys(false)});
+document.addEventListener('keydown',e=>{const typing=/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  if(e.key==='Escape'){if(!keysEl.hidden){showKeys(false);help.focus();return}if(!typing&&D)clearSel();return}
+  if(typing||e.ctrlKey||e.metaKey||e.altKey)return;
+  if(e.key==='?'){e.preventDefault();showKeys(keysEl.hidden)}else if(e.key==='/'){e.preventDefault();tab('con');$('q').focus()}else if(e.key===']'){e.preventDefault();jump(1)}else if(e.key==='['){e.preventDefault();jump(-1)}});
+$('noticeX').addEventListener('click',()=>{$('notice').hidden=true});
+
+/* ---------- files ---------- */
+async function readFiles(fl){const fs=[...fl].filter(f=>!/\.err$/i.test(f.name));if(!fs.length)return;$('status').textContent=`Reading ${fs.length} file${fs.length===1?'':'s'}`;
+  try{const arr=[];for(const f of fs)arr.push([f.name.replace(/\.(log|txt|jsonl)$/i,'').replace(/_(\d+)$/,':$1'),await f.text(),f.name]);load(arr)}
+  catch(err){$('noticeText').textContent=`The files could not be read (${err&&err.message||err}). Try opening them again.`;$('notice').hidden=false}}
+$('open').addEventListener('click',()=>$('file').click());
+
+/* ---------- logs from the server: Caddy serves LOG_DIR at /logs/ with a JSON listing ---------- */
+const serverLogs=location.protocol.startsWith('http');
+$('server').hidden=!serverLogs;
+async function readServer(){
+  $('status').textContent='Reading the log folder';
+  try{
+    const r=await fetch('/logs/',{headers:{Accept:'application/json'},cache:'no-store'});
+    if(!r.ok)throw new Error(`/logs/ answered ${r.status}`);
+    const list=(await r.json()).filter(f=>!f.is_dir&&/\.log$/i.test(f.name));
+    if(!list.length)throw new Error('there is no .log file in the log folder yet');
+    $('status').textContent=`Reading ${list.length} file${list.length===1?'':'s'}`;
+    const arr=await Promise.all(list.map(async f=>{
+      const res=await fetch('/logs/'+encodeURIComponent(f.name),{cache:'no-store'});
+      if(!res.ok)throw new Error(`${f.name}: ${res.status}`);
+      return[f.name.replace(/\.log$/i,'').replace(/_(\d+)$/,':$1'),await res.text(),f.name];
+    }));
+    load(arr,{label:`${arr.length} log files from ${location.host}`});
+  }catch(err){$('noticeText').textContent=`The logs could not be loaded from the server (${err&&err.message||err}).`;$('notice').hidden=false}
+}
+$('server').addEventListener('click',readServer);
+// https://<viewer>/?load opens with the server's logs already loaded.
+if(serverLogs&&new URLSearchParams(location.search).has('load'))readServer();
+$('file').addEventListener('change',e=>{readFiles(e.target.files);e.target.value=''});
+let dc=0;addEventListener('dragenter',e=>{e.preventDefault();dc++;document.body.classList.add('dragging')});addEventListener('dragleave',()=>{if(--dc<=0){dc=0;document.body.classList.remove('dragging')}});
+addEventListener('dragover',e=>e.preventDefault());addEventListener('drop',e=>{e.preventDefault();dc=0;document.body.classList.remove('dragging');if(e.dataTransfer?.files?.length)readFiles(e.dataTransfer.files)});
+
+/* ---------- sample run: a small simulation that writes lines in the nodes' log format ---------- */
+function sample(){
+  const N=[0,1,2,3,4].map(i=>'127.0.0.1:'+(8081+i)),A=N,adj={};
+  for(let i=0;i<5;i++){const a=N[i],b=N[(i+1)%5];(adj[a]??=new Set()).add(b);(adj[b]??=new Set()).add(a)}
+  const clk={},out={},Q=[];let t=Date.parse('2026-12-05T14:16:40Z'),seq=0;
+  const fv=v=>{const s=Array.isArray(v)?'['+v.join(' ')+']':String(v);return/[\s"]/.test(s)?JSON.stringify(s):s};
+  const L=(n,lvl,msg,f={})=>{t+=7+(seq%5);(out[n]??=[]).push(`time=${new Date(t).toISOString()} level=${lvl} msg=${msg} node=${n} lc=${clk[n]||0}`+Object.entries(f).map(([k,v])=>' '+k.replace('#2','')+'='+fv(v)).join(''))};
+  const ev=(n,msg,f,l='INFO')=>{clk[n]=(clk[n]||0)+1;L(n,l,msg,f)};
+  const snd=(a,b,type,x={},delay=0)=>{clk[a]=(clk[a]||0)+1;Q.push({a,b,type,lc:clk[a],x,due:seq++ +delay});L(a,'DEBUG','SEND',{to:b,type});if(x.info)L(a,'INFO',x.info[0],x.info[1])};
+  const st={},pool={};let rec=0;
+  const save=(n,id,from)=>{st[n]={id,rec:new Set([...adj[n]].filter(x=>x!==from)),done:0};ev(n,'STATE_SAVED',{snapshot:id,pending:pool[n]||0});for(const m of adj[n])snd(n,m,'MARK',{id,info:['MARK_SENT',{snapshot:id,to:m}]})};
+  const handle=m=>{const{a,b,type,x}=m;clk[b]=Math.max(clk[b]||0,m.lc)+1;L(b,'DEBUG','RECV',{from:a,type});const s=st[b];
+    if(s&&s.rec.has(a)&&(type==='TASK'||type==='WORK_REQUEST')){L(b,'DEBUG','RECORDED',{snapshot:s.id,channel:a,type});if(type==='TASK')rec+=x.count||0}
+    if(type==='COORDINATOR')L(b,'INFO','COORDINATOR_RECV',{from:a});
+    if(type==='HEARTBEAT')snd(b,a,'HEARTBEAT_ACK');
+    if(type==='TASK'&&x.count){pool[b]=(pool[b]||0)+x.count;L(b,'INFO','TASK_RECV',{from:a,count:x.count})}
+    if(type==='WORK_REQUEST'){const c=Math.floor((pool[b]||0)/2);pool[b]=(pool[b]||0)-c;snd(b,a,'TASK',c?{count:c,info:['TASK_SENT',{to:a,count:c}]}:{count:0},x.slow||0)}
+    if(type==='NODE_DOWN')ev(b,'NODE_DOWN',{'node#2':x.dead});
+    if(type==='ROLLBACK')ev(b,'ROLLBACK_APPLIED',{epoch:1,snapshot:1,pending:pool[b]||0,assigned:x.assigned});
+    if(type==='MARK'){if(!s||s.id!==x.id){L(b,'INFO','MARK_RECV',{snapshot:x.id,from:a,first:true});save(b,x.id,a)}else{s.rec.delete(a);L(b,'INFO','MARK_RECV',{snapshot:x.id,from:a,first:false})}
+      if(st[b].rec.size===0&&!st[b].done){st[b].done=1;L(b,'INFO','SNAPSHOT_DONE',{snapshot:x.id})}}};
+  const run=()=>{while(Q.length){let bi=-1;for(let i=0;i<Q.length;i++){const q=Q[i];if(Q.slice(0,i).some(p=>p.a===q.a&&p.b===q.b))continue;if(bi<0||q.due<Q[bi].due)bi=i}handle(Q.splice(bi,1)[0])}};
+  const hb=()=>{for(const n of N.slice(1))if(adj[n])snd(n,A[0],'HEARTBEAT');run()};
+  for(const n of N)ev(n,'START',{neighbors:[...adj[n]].sort()});
+  ev(A[0],'ELECTION_START',{asking:[]});ev(A[0],'LEADER_ELECTED',{leader:A[0],members:N});for(const n of N.slice(1))snd(A[0],n,'COORDINATOR');run();hb();
+  ev(A[0],'COMPUTE_START',{n:6});pool[A[0]]=24;
+  snd(A[1],A[0],'WORK_REQUEST');snd(A[4],A[0],'WORK_REQUEST');run();
+  snd(A[2],A[1],'WORK_REQUEST');snd(A[3],A[4],'WORK_REQUEST');run();hb();
+  ev(A[1],'SOLUTION',{board:[1,3,5,0,2,4],total:1});ev(A[4],'SOLUTION',{board:[2,5,1,4,0,3],total:1});
+  snd(A[3],A[2],'WORK_REQUEST',{slow:7});ev(A[0],'SNAPSHOT_START',{snapshot:1});save(A[0],1,'');run();
+  L('collector','INFO','SNAPSHOT_REPORT',{snapshot:1,epoch:0,nodes:5,solutions:2,remaining:9,inChannels:rec,total:4,terminated:false});
+  hb();ev(A[2],'SOLUTION',{board:[3,0,4,1,5,2],total:1});
+  const d=A[3];ev(d,'STOP',{});delete adj[d];for(const n of N)if(n!==d)clk[n]+=4;
+  ev(A[0],'NODE_DOWN',{'node#2':d,members:N.filter(n=>n!==d)});for(const n of[A[1],A[2],A[4]])snd(A[0],n,'NODE_DOWN',{dead:d});run();
+  for(const n of[A[2],A[4]]){adj[n].delete(d);ev(n,'NEIGHBOR_DOWN',{'node#2':d});const o=n===A[2]?A[4]:A[2];adj[n].add(o);ev(n,'EDGE_ADDED',{with:o,reason:'repair after '+d,hub:A[2]});L(n,'INFO','TOPOLOGY',{neighbors:[...adj[n]].sort()})}
+  ev(A[0],'ROLLBACK_START',{epoch:1,snapshot:1,dead:d});for(const n of[A[1],A[2],A[4]])snd(A[0],n,'ROLLBACK',{assigned:1});run();hb();
+  ev(A[1],'SOLUTION',{board:[4,2,0,5,3,1],total:2});for(const n of N){pool[n]=0;delete st[n]}
+  ev(A[0],'SNAPSHOT_START',{snapshot:2});save(A[0],2,'');run();
+  L('collector','INFO','SNAPSHOT_REPORT',{snapshot:2,epoch:1,nodes:4,solutions:4,remaining:0,inChannels:0,total:4,terminated:true});
+  return Object.entries(out).map(([n,ls])=>[n,ls.join('\n')]);
+}
+const loadSample=()=>load(sample(),{label:'Sample run, ring of 5 nodes, N = 6',note:'Generated in this page. Open your logs folder to see a real run.',sample:true});
+$('sample').addEventListener('click',loadSample);
+const ro=new ResizeObserver(()=>{laneKey='';draw();overview();topo()});ro.observe(fig);ro.observe(ov);ro.observe($('tsvg'));
+const mo=new MutationObserver(()=>{draw();overview()});mo.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme','class']});
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',()=>{draw();overview()});
+document.fonts?.ready?.then(()=>{draw();overview()});
+tab(S.tab);loadSample();
+}
+</script>
+</body>
+</html>

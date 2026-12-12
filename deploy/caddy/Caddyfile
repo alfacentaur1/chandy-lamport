@@ -1,0 +1,66 @@
+# Log viewer (web/logviewer) and the log folder (LOG_DIR, read-only at
+# /logs) behind Caddy with HTTPS. docker-compose.yml, service "viewer",
+# profile "viewer"; docs/DEPLOY.md, section "Log viewer".
+#
+# Environment (from .env through docker-compose.yml):
+#   VIEWER_DOMAIN  the name in the URL (default localhost)
+#   VIEWER_TLS     internal (default): Caddy's own CA, trust it once on the Mac;
+#                  cloudflare: Let's Encrypt through the DNS-01 challenge,
+#                  needs an image with caddy-dns/cloudflare (deploy/caddy/Dockerfile)
+#                  and CF_API_TOKEN
+#   ACME_EMAIL     optional, for Let's Encrypt
+#   VIEWER_AUTH    none (default) or basic: VIEWER_USER and VIEWER_HASH
+#                  (caddy hash-password) are asked for
+
+# TLS: one of these snippets is imported by its name.
+(tls_internal) {
+	tls internal
+}
+(tls_cloudflare) {
+	tls {$ACME_EMAIL} {
+		dns cloudflare {env.CF_API_TOKEN}
+		resolvers 1.1.1.1
+	}
+}
+
+# Access: no login, or HTTP basic auth with a bcrypt hash.
+(auth_none) {
+}
+(auth_basic) {
+	basic_auth {
+		{$VIEWER_USER} {$VIEWER_HASH}
+	}
+}
+
+{$VIEWER_DOMAIN:localhost} {
+	import tls_{$VIEWER_TLS:internal}
+	import auth_{$VIEWER_AUTH:none}
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		# The page has its script and styles inline; everything else from here.
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+		-Server
+	}
+
+	# The logs: a listing (HTML, or JSON with Accept: application/json)
+	# and the files, never cached (the nodes keep writing).
+	handle_path /logs/* {
+		root * /logs
+		header Cache-Control "no-store"
+		file_server browse
+	}
+	redir /logs /logs/
+
+	# The viewer.
+	handle {
+		root * /srv/viewer
+		file_server
+	}
+}
