@@ -348,6 +348,13 @@ function build(files){
     else if(e.msg==='LEFT')add(e.node,'left','--gold',1,`${e.node} left the system; its process ends`);
     else if(e.msg==='JOINED'){downSeen.delete(e.node);add(e.node,'joined','--mark',0,`${e.node} joined through the leader ${e.f.leader??''}`)}}
   for(const e of rollbacks)flags.push({kind:'ev',e,label:'rollback',col:'--ctl',line:1,tip:`Rollback to snapshot #${e.f.snapshot??'?'}, epoch ${e.f.epoch??'?'}`});
+  // a new leader (after the start, or after the leader failed or left)
+  for(const e of leaders)flags.push({kind:'ev',e,label:'leader '+name(e.node),col:'--ctl',line:0,tip:`${e.node} elected leader`});
+  for(const e of evs){
+    if(e.msg==='FENCED')flags.push({kind:'ev',e,label:name(e.node)+' fenced',col:'--red',line:1,tip:`${e.node} was declared dead while it was cut off (${e.f.reason??''}): it drops its state and joins again`});
+    else if(e.msg==='DELAY_SET'&&[e.f.send,e.f.recv,e.f.jitter].join()!==[e.f.oldSend,e.f.oldRecv,e.f.oldJitter].join()){const off=[e.f.send,e.f.recv,e.f.jitter].every(v=>/^0s?$/.test(String(v??'0')));
+      flags.push({kind:'ev',e,label:name(e.node)+(off?' delay off':' delay '+e.f.send+(e.f.recv&&!/^0s?$/.test(e.f.recv)?'/'+e.f.recv:'')),col:'--faint',line:0,tip:`${e.node} message delays: send ${e.f.send}, receive ${e.f.recv}, jitter ${e.f.jitter} (before: ${e.f.oldSend}, ${e.f.oldRecv}, ${e.f.oldJitter})`})}
+    else if(e.msg==='TRANSPORT_DOWN'||e.msg==='TRANSPORT_UP')flags.push({kind:'ev',e,label:name(e.node)+(e.msg==='TRANSPORT_DOWN'?' broker lost':' broker back'),col:'--faint',line:0,tip:e.msg==='TRANSPORT_DOWN'?`${e.node} lost its RabbitMQ connection; failure detection waits`:`${e.node} connected again after ${e.f.outage??'?'}`})}
   // where the leader detected the end of a computation (TERMINATION_DETECTED), with the total
   for(const e of evs)if(e.msg==='TERMINATION_DETECTED')flags.push({kind:'ev',e,label:'done '+(e.f.solutions??'?'),col:'--task',line:1,tip:`Computation ended: ${e.f.solutions??'?'} solutions (snapshot #${e.f.snapshot??'?'} found no boards left), detected by the leader ${e.node}`});
   for(const e of evs)if(e.msg==='COMPUTE_START'||e.msg==='COMPUTE_RESTARTED')flags.push({kind:'ev',e,label:e.msg==='COMPUTE_START'?'compute N='+(e.f.n??'?'):'restart',col:'--task',line:1,tip:e.msg==='COMPUTE_START'?`Computation ${e.f.compute??''} started on ${e.node}`:`No snapshot to roll back to: computation started again on ${e.node}`});
