@@ -311,12 +311,15 @@ function build(files){
     else if(/^(MARK|TASK)_RECV$/.test(e.msg))rcv.push({a:f.from,b:e.node,type:e.msg.slice(0,4),e})}
   // With -v every message carries the sender's incarnation and number: pair SEND and RECV by them (a lost or
   // dropped message would shift a pairing by order). Without them, pair in order per channel and type.
+  // without -v: the first later receive on the channel, for a TASK one with the same number of boards (a TASK
+  // that was lost, e.g. sent by a frozen node, then shifts nothing)
+  const take=(list,s)=>{if(!list)return null;const c=s.type==='TASK'?String(s.e.f.count??s.e.f.boards??''):'';const i=list.findIndex(r=>r.e.lc>s.e.lc&&(!c||String(r.e.f.count??'')===c));return i<0?null:list.splice(i,1)[0]};
   const q={},bySeq=new Map();for(const r of rcv){const f=r.e.f;if(f.inc&&f.seq)bySeq.set(r.a+'|'+f.inc+'|'+f.seq,r);else(q[r.a+'|'+r.b+'|'+r.type]??=[]).push(r)}
-  const msgs=snd.filter(s=>nodes.includes(s.a)&&nodes.includes(s.b)).map(s=>{const f=s.e.f,r=f.inc&&f.seq?bySeq.get(s.a+'|'+f.inc+'|'+f.seq):(q[s.a+'|'+s.b+'|'+s.type]||[]).shift();return{a:s.a,b:s.b,type:s.type,cat:catMsg(s),se:s.e,re:r?r.e:null,fe:full.get(s.e.node+'|'+s.e.lc)||null}});
+  const msgs=snd.filter(s=>nodes.includes(s.a)&&nodes.includes(s.b)).map(s=>{const f=s.e.f,r=f.inc&&f.seq?bySeq.get(s.a+'|'+f.inc+'|'+f.seq):take(q[s.a+'|'+s.b+'|'+s.type],s);return{a:s.a,b:s.b,type:s.type,cat:catMsg(s),se:s.e,re:r?r.e:null,fe:full.get(s.e.node+'|'+s.e.lc)||null}});
   const snaps={},reports={},cur={};
-  for(const e of evs){if(/^COMPUTE_(START|ADOPTED|RESTARTED)$/.test(e.msg)&&e.f.compute)cur[e.node]=e.f.compute;const id=+e.f.snapshot;if(!id)continue;const s=snaps[id]??={id,saved:{},done:{},aborted:[],recorded:[],start:null};
+  for(const e of evs){if(/^(COMPUTE_(START|ADOPTED|RESTARTED)|JOINED)$/.test(e.msg)&&e.f.compute)cur[e.node]=e.f.compute;const id=+e.f.snapshot;if(!id)continue;const s=snaps[id]??={id,saved:{},done:{},aborted:[],recorded:[],start:null};
     if(e.msg==='STATE_SAVED'&&!s.saved[e.node])s.saved[e.node]=e;else if(e.msg==='SNAPSHOT_DONE')s.done[e.node]=e;else if(e.msg==='SNAPSHOT_ABORTED')s.aborted.push(e);
-    else if(e.msg==='RECORDED')s.recorded.push(e);else if(e.msg==='SNAPSHOT_START'){s.start=e;s.compute=cur[e.node]}else if(e.msg==='SNAPSHOT_REPORT')reports[id]=e.f}
+    else if(e.msg==='RECORDED')s.recorded.push(e);else if(e.msg==='SNAPSHOT_COMPLETE')s.complete??=e;else if(e.msg==='SNAPSHOT_START'){s.start=e;s.compute=cur[e.node]}else if(e.msg==='SNAPSHOT_REPORT')reports[id]=e.f}
   for(const[id,r]of Object.entries(reports))r.compute??=snaps[id]?.compute??'';
   for(const id of Object.keys(snaps))if(!Object.keys(snaps[id].saved).length&&!snaps[id].start)delete snaps[id];
   const life={};
@@ -326,7 +329,7 @@ function build(files){
   // A NODE_DOWN is a failure unless the node that logged it is fenced before it joins again: then it was
   // the one cut off (e.g. frozen), and its view was stale.
   const stale=e=>{const own=evs.filter(x=>x.node===e.node&&x.i>e.i&&(x.msg==='FENCED'||x.msg==='JOINED'));return own[0]?.msg==='FENCED'};
-  for(const e of evs){const t=e.f['node#2'],open=l=>l&&l.outs.length&&!l.outs.at(-1).up,out=(l,why)=>{if(l&&!open(l))l.outs.push({down:e,why,up:null})};
+  for(const e of evs){const t=e.f['node#2'],open=l=>l&&l.outs.length&&!l.outs.at(-1).up,echo=l=>{const o=l?.outs.at(-1);return o?.up&&e.t&&o.up.t&&e.t<=o.up.t},out=(l,why)=>{if(l&&!open(l)&&!echo(l))l.outs.push({down:e,why,up:null})};
     if(/^(STOP|LEFT)$/.test(e.msg))out(life[e.node],e.msg==='LEFT'?'left':'stopped');
     else if((e.msg==='NODE_DOWN'&&!stale(e)||e.msg==='NODE_LEFT')&&t)out(life[t],e.msg==='NODE_LEFT'?'left':'failed');
     else if(e.msg==='JOINED'&&open(life[e.node]))life[e.node].outs.at(-1).up=e}
@@ -348,7 +351,7 @@ function build(files){
   for(const e of evs)if(e.msg==='COMPUTE_START'||e.msg==='COMPUTE_RESTARTED')flags.push({kind:'ev',e,label:e.msg==='COMPUTE_START'?'compute N='+(e.f.n??'?'):'restart',col:'--task',line:1,tip:e.msg==='COMPUTE_START'?`Computation ${e.f.compute??''} started on ${e.node}`:`No snapshot to roll back to: computation started again on ${e.node}`});
   flags.sort((p,r)=>p.e.i-r.e.i);
   const maxLc=evs.reduce((m,e)=>Math.max(m,e.lc),1),ts=evs.map(e=>e.t).filter(Boolean),t0=ts.length?Math.min(...ts):0,t1=ts.length?Math.max(...ts):1;
-  return{evs,nodes,name,multi,msgs,dbg,snaps,snapE,reports,life,leaders,rollbacks,flags,maxLc,t0,t1,files:files.length,per,bad,hasCol:evs.some(e=>e.node==='collector')}}
+  return{evs,nodes,name,multi,msgs,dbg,snaps,snapE,reports,life,leaders,rollbacks,flags,stale,maxLc,t0,t1,files:files.length,per,bad,hasCol:evs.some(e=>e.node==='collector')}}
 
 /* ---------- time axis ---------- */
 const X=e=>S.mode==='lc'?e.lc:e.t;
@@ -375,7 +378,7 @@ function load(files,opt={}){
   if(empt.length)warn.push(`${empt.length===1?'One file has':empt.length+' files have'} no lines in the node log format and ${empt.length===1?'was':'were'} skipped: ${empt.join(', ')}.`);
   if(D.bad&&!empt.length)warn.push(`${D.bad.toLocaleString('en')} lines could not be read and were skipped.`);
   if(D.evs.length&&!D.dbg&&!opt.sample)warn.push('These logs have no debug lines, so only TASK and MARK arrows can be drawn. Start the nodes with -v to see every message.');
-  if(D.evs.length&&!D.hasCol&&!opt.sample)warn.push('collector.log is not among the files, so snapshot totals cannot be checked.');
+  if(D.evs.length&&!D.hasCol&&!opt.sample&&!empt.some(k=>/collector/.test(k)))warn.push('collector.log is not among the files, so snapshot totals cannot be checked.');
   $('noticeText').textContent=warn.join(' ');$('notice').hidden=!warn.length;
   $('empty').style.display=D.evs.length?'none':'grid';
   const d=dom();S.view=focusView(d);focusSnap();
@@ -396,8 +399,10 @@ function focusSnap(){
 function verdict(){
   if(!D.evs.length){$('verdict').textContent='No log lines found';$('sub').textContent='Open the files from the logs folder, or drop them on the page';return}
   const all=Object.values(D.reports).sort((a,b)=>a.snapshot-b.snapshot),last=all.at(-1),reps=all.filter(r=>r.compute===last?.compute),tot=new Set(reps.map(r=>String(r.total))); // snapshots of the last computation
+  const lastC=[...D.evs].reverse().find(e=>e.msg==='COMPUTE_START'||e.msg==='COMPUTE_RESTARTED')?.f.compute,pl=v=>`${v} solution${+v===1?'':'s'}`;
   let h;
-  if(last&&last.terminated==='true')h=`Finished with ${last.solutions} solutions`+(reps.length>1?tot.size===1?`, and ${reps.length===2?'both':'all '+reps.length} snapshots agree on the total`:', but the snapshot totals differ':'');
+  if(lastC&&last&&last.compute&&last.compute!==lastC)h=`Computation ${lastC} running, no snapshot report of it yet`;
+  else if(last&&last.terminated==='true')h=`Finished with ${pl(last.solutions)}`+(reps.length>1?tot.size===1?`, and ${reps.length===2?'both':'all '+reps.length} snapshots agree on the total`:', but the snapshot totals differ':'');
   else if(last)h=`Still running: ${last.solutions} of ${last.total} solutions counted at snapshot #${last.snapshot}`+(tot.size>1?', and the totals differ':'');
   else h=`${D.nodes.length} nodes, no snapshot report in these logs`;
   const p=[`${D.nodes.length} nodes`+(D.leaders.length?`, leader ${nm(D.leaders.at(-1).node)}`:'')];
@@ -491,7 +496,7 @@ function draw(){
     // write the real delay on it, so it does not look like a message that waited.
     const hf=(m.fe??m.se).f,ho=(m.fe?.msg??m.se.msg)==='WORK_HANDED_OVER'?`hand-over ${hf.boards??'?'} boards`+(+hf.solutions>0?` + ${hf.solutions} solutions`:''):'';
     if(ho&&!dim){c.font=`500 11px ${F}`;const tw=c.measureText(ho).width,mx=(x1+x2)/2,my=(ya+y2)/2;c.globalAlpha=1;c.fillStyle=k.bg;c.fillRect(mx-tw/2-3,my-8,tw+6,14);c.fillStyle=cc[m.cat];c.textAlign='center';c.fillText(ho,mx,my+3)}
-    else if(S.mode==='lc'&&m.re&&m.se.t&&m.re.t&&x2-x1>90&&m.re.lc-m.se.lc>20&&m.re.t-m.se.t<1000&&!dim){const t=m.re.t>m.se.t?`${m.re.t-m.se.t} ms`:'< 1 ms';
+    else if(S.mode==='lc'&&m.re&&m.se.t&&m.re.t&&x2-x1>90&&m.re.lc-m.se.lc>20&&m.re.t-m.se.t<1000&&!dim){const t=m.re.t>m.se.t?`${m.re.t-m.se.t} ms`:'clocks skewed';
       c.font=`500 11px ${F}`;const tw=c.measureText(t).width,mx=(x1+x2)/2,my=(ya+y2)/2;c.globalAlpha=1;c.fillStyle=k.bg;c.fillRect(mx-tw/2-3,my-8,tw+6,14);c.fillStyle=on?k.ink:cc[m.cat];c.textAlign='center';c.fillText(t,mx,my+3)}
     c.globalAlpha=1;hits.push({kind:'msg',m,x1,y1:ya,x2,y2})}
   /* markers */
@@ -569,7 +574,7 @@ ov.addEventListener('pointerup',()=>ovDrag=null);ov.addEventListener('pointercan
 /* ---------- details ---------- */
 const kv=rows=>`<dl class="kv">${rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl>`;
 const wall=t=>t?new Date(t).toLocaleTimeString('en-GB',{hour12:false})+'.'+String(t%1000).padStart(3,'0'):'–';
-function stateOf(id){const q=D.snaps[id],r=D.reports[id];return r?(r.terminated==='true'?['ok','Terminated']:['ok','Complete']):q.aborted.length?['bad','Aborted']:['','Partial']}
+function stateOf(id){const q=D.snaps[id],r=D.reports[id];return r?(r.terminated==='true'?['ok','Terminated']:['ok','Complete']):q.complete?['ok','Complete']:q.aborted.length?['bad','Aborted']:['','Partial']}
 const stIcon=c=>c==='ok'?'<svg width="12" height="12" aria-hidden="true"><path d="M1.5 6.5l3 3 6-7" stroke="currentColor" stroke-width="1.8" fill="none"/></svg>':c==='bad'?'<svg width="12" height="12" aria-hidden="true"><path d="M2 2l8 8m0-8-8 8" stroke="currentColor" stroke-width="1.8"/></svg>':'<svg width="12" height="12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="1.8"/></svg>';
 function inspector(){const el=$('insp'),s=S.sel;$('clr').hidden=!s&&!S.snap;
   if(!D){el.innerHTML='';return}
@@ -577,7 +582,7 @@ function inspector(){const el=$('insp'),s=S.sel;$('clr').hidden=!s&&!S.snap;
     el.innerHTML=kv([['Nodes',`${D.nodes.length}, ${alive} alive at the end`],['Log lines',D.evs.length.toLocaleString('en')+(D.dbg?'':', no debug lines')],['Files',D.files],['Lamport span',D.maxLc.toLocaleString('en')],['Wall time',D.t1>D.t0?((D.t1-D.t0)/1000).toFixed(1)+' s':'–'],['Messages',`${D.msgs.length.toLocaleString('en')}`+(lost?`, ${lost} never received`:'')],['Snapshots',Object.keys(D.snaps).length],['Failures',down],...(left?[['Left',left]]:[]),['Leader changes',D.leaders.length],['Rollbacks',D.rollbacks.length]])+
       `<p class="note">Click an arrow, a marker or a flag to inspect it. Click a node name to follow one node. Press <kbd>?</kbd> for shortcuts.</p>`;return}
   if(s.kind==='msg'){const m=s.m,cs=Object.values(D.snaps).find(q=>inflight(q).includes(m));$('dTitle').textContent=mtype(m);
-    el.innerHTML=`<div class="ih">${swatch(m.cat)}<span>${esc(nm(m.a))} to ${esc(nm(m.b))}</span></div>`+kv([['From',esc(m.a)],['To',esc(m.b)],['Sent','lc '+m.se.lc+', '+wall(m.se.t)],['Received',m.re?'lc '+m.re.lc+', '+wall(m.re.t):'never received'],['Delay',m.re?`${m.re.lc-m.se.lc} lc`+(m.se.t&&m.re.t?(m.re.t>m.se.t?`, ${m.re.t-m.se.t} ms`:`, under 1 ms (the machines' clocks differ by ${m.se.t-m.re.t} ms)`):''):'–'],...(m.type==='TASK'?[['Boards',esc(m.fe?.f.count??m.fe?.f.boards??m.se.f.count??m.se.f.boards??(m.cat==='wreq'?0:'?'))]]:m.se.f.count?[['Boards',esc(m.se.f.count)]]:[]),...(cs?[['Snapshot',`In flight across the cut of #${cs.id}, so it belongs to the state of channel ${esc(nm(m.a))} to ${esc(nm(m.b))}`]]:[])])+`<div class="raw">${esc(m.se.raw)}${m.re?'\n'+esc(m.re.raw):''}</div>`;return}
+    el.innerHTML=`<div class="ih">${swatch(m.cat)}<span>${esc(nm(m.a))} to ${esc(nm(m.b))}</span></div>`+kv([['From',esc(m.a)],['To',esc(m.b)],['Sent','lc '+m.se.lc+', '+wall(m.se.t)],['Received',m.re?'lc '+m.re.lc+', '+wall(m.re.t):'never received'],['Delay',m.re?`${m.re.lc-m.se.lc} lc`+(m.se.t&&m.re.t?(m.re.t>m.se.t?`, ${m.re.t-m.se.t} ms`:`, real delay unknown: received ${m.se.t-m.re.t} ms before it was sent by the clocks, which differ between the machines`):''):'–'],...(m.type==='TASK'?[['Boards',esc(m.fe?.f.count??m.fe?.f.boards??m.se.f.count??m.se.f.boards??(m.cat==='wreq'?0:'?'))]]:m.se.f.count?[['Boards',esc(m.se.f.count)]]:[]),...(cs?[['Snapshot',`In flight across the cut of #${cs.id}, so it belongs to the state of channel ${esc(nm(m.a))} to ${esc(nm(m.b))}`]]:[])])+`<div class="raw">${esc(m.se.raw)}${m.re?'\n'+esc(m.re.raw):''}</div>`;return}
   if(s.kind==='ev'){const e=s.e;$('dTitle').textContent=e.msg;
     el.innerHTML=kv([['Node',esc(e.node)],['Level',esc(e.lvl||'–')],['Lamport time',e.lc],['Wall clock',wall(e.t)],...Object.entries(e.f).filter(([k])=>!['time','level','msg','node','lc'].includes(k)).map(([k,v])=>[k.replace(/#2/g,''),esc(Array.isArray(v)?v.join(', '):v)])])+`<div class="raw">${esc(e.raw)}</div><div class="acts"><button class="btn sm" id="inLog">Show in events</button></div>`;
     $('inLog').addEventListener('click',()=>showInLog(e));return}
@@ -585,7 +590,7 @@ function inspector(){const el=$('insp'),s=S.sel;$('clr').hidden=!s&&!S.snap;
   const flT=fl.filter(m=>m.type==='TASK').length,recT=q.recorded.filter(e=>e.f.type==='TASK').length;
   $('dTitle').textContent=`Snapshot #${s.id}`;
   el.innerHTML=kv([['State',`<span class="state ${sc}">${stIcon(sc)}${sl}</span>`],['Initiator',q.start?esc(q.start.node):'–'],['Saved states',`${sv.length} of ${r?.nodes??D.nodes.length} nodes`],['Duration',sv.length&&dn.length?`lc ${Math.min(...sv)} to ${Math.max(...dn)}`:'–'],
-    ['Crossing the cut',`${flT} TASK message${flT===1?'':'s'} in the logs`],['Recorded',D.dbg?`${recT} TASK message${recT===1?'':'s'} by the nodes, `+(recT===flT?'<span class="ok">matches the logs</span>':'<span class="bad">differs from the logs</span>'):'not logged without -v'],
+    ['Crossing the cut',`${flT} TASK message${flT===1?'':'s'} in the logs`+(flT?`, ${fl.filter(m=>m.cat==='task').length} with boards`:'')],['Recorded',D.dbg?`${recT} TASK message${recT===1?'':'s'} by the nodes, `+(recT===flT?'<span class="ok">matches the logs</span>':'<span class="bad">differs from the logs</span>'):'not logged without -v'],
     ...(r?[['Solutions',`${esc(r.solutions)} found, ${esc(r.remaining)} boards left`],['Boards in channels',esc(r.inChannels??'–')],['Total',esc(r.total)],['Epoch',esc(r.epoch??'0')]]:[]),...(q.aborted.length?[['Aborted',`<span class="bad">${esc(q.aborted.map(e=>nm(e.node)+(e.f.reason?' ('+e.f.reason+')':'')).join(', '))}</span>`]]:[])])+
     `<table class="mini"><thead><tr><th>Node</th><th class="n">Saved at</th><th class="n">Pending</th><th class="n">Done at</th></tr></thead><tbody>${D.nodes.map(n=>{const a=q.saved[n],b=q.done[n];return`<tr><td>${esc(nm(n))}</td><td class="n">${a?a.lc:'–'}</td><td class="n">${a?esc(a.f.pending??'–'):'–'}</td><td class="n">${b?b.lc:'–'}</td></tr>`}).join('')}</tbody></table>`}
 
@@ -595,9 +600,9 @@ function topoState(Tm){const nb={},alive={};let leader='';
   // order but late in time, so go through the events in time order.
   const evs=S.mode==='lc'?D.evs:(D.byTime??=D.evs.filter(e=>e.t).sort((p,r)=>p.t-r.t||p.i-r.i));
   for(const e of evs){if(X(e)>Tm)break;if(e.node==='collector')continue;const n=e.node,f=e.f;nb[n]??=new Set();
-    if(e.msg==='START'){alive[n]=true;nb[n]=new Set(list(f.neighbors))}else if(e.msg==='TOPOLOGY')nb[n]=new Set(list(f.neighbors));
+    if(e.msg==='START'){if(S.mode!=='lc'||alive[n]===undefined){alive[n]=true;nb[n]=new Set(list(f.neighbors))}} // in Lamport order every process's START is at lc 1: the restart's comes with its JOINEDelse if(e.msg==='TOPOLOGY')nb[n]=new Set(list(f.neighbors));
     else if(e.msg==='EDGE_ADDED')nb[n].add(f.with);else if(e.msg==='NEIGHBOR_DOWN')nb[n].delete(f['node#2']);else if(e.msg==='JOINED'){alive[n]=true;nb[n]=new Set(list(f.neighbors))}
-    else if(e.msg==='LEADER_ELECTED'&&D.leaders.includes(e))leader=n;else if(/^(STOP|LEFT)$/.test(e.msg))alive[n]=false;else if((e.msg==='NODE_DOWN'||e.msg==='NODE_LEFT')&&f['node#2'])alive[f['node#2']]=false}
+    else if(e.msg==='LEADER_ELECTED'&&D.leaders.includes(e))leader=n;else if(/^(STOP|LEFT)$/.test(e.msg))alive[n]=false;else if((e.msg==='NODE_DOWN'&&!D.stale(e)||e.msg==='NODE_LEFT')&&f['node#2'])alive[f['node#2']]=false}
   return{nb,alive,leader}}
 function topo(hoverOnly){if(!D)return;if(hoverOnly&&S.hover==null)return;
   const st=selT(),Tm=S.hover!=null?S.hover:st!=null?st:dom().b,why=S.hover!=null?'at the cursor':st!=null?'at the selection':'at the end';
