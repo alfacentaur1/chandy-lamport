@@ -7,7 +7,8 @@ Manual commands: `docs/MANUAL.md`. Three VMs: `docs/DEMO_VM.md`.
 ```sh
 export PATH=/opt/homebrew/bin:$PATH   # bash 4+
 caffeinate -dims &
-docker compose up -d                  # brokers (Colima is started if needed)
+colima start                          # Docker on the Mac, if not running
+docker compose up -d                  # brokers
 docker compose --profile viewer up -d viewer    # https://localhost:8443/?load
 scripts/demo/00_start.sh              # nodes with -v, 50 ms steps, collector
 ```

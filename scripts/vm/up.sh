@@ -68,7 +68,7 @@ for vm in "${VMS[@]}"; do
     info "multipass launch $vm (a few minutes the first time)"
     multipass launch "${VM_IMAGE:-24.04}" --name "$vm" --cpus "${VM_CPUS:-2}" --memory "${VM_MEMORY:-2G}" \
       --disk "${VM_DISK:-10G}" --timeout 900
-  elif ! multipass info "$vm" | grep -q '^State: *Running'; then
+  elif ! multipass info "$vm" | grep -c '^State: *Running' >/dev/null; then
     info "multipass start $vm"
     multipass start "$vm"
   fi
@@ -85,6 +85,8 @@ step "Docker, ssh key and the log folder in every VM"
 # multipass exec can hang on the Mac after its command ended, so it only
 # puts the ssh key in place; everything else goes over ssh.
 on() { $SSH -o BatchMode=yes -o ConnectTimeout=5 "ubuntu@$1" "${@:2}"; }
+# quiet check for wait_until (its own messages, e.g. a timeout, still show)
+mounted_on() { on "$1" 'mountpoint -q /mnt/chandy-logs' 2>/dev/null; }
 for i in 0 1 2; do
   vm=${VMS[$i]} ip=${IPS[$i]}
   if ! on "$ip" true 2>/dev/null; then
@@ -107,7 +109,7 @@ for i in 0 1 2; do
       # its sshfs process is stuck: a clean restart of the VM mounts it again
       info "$vm: multipass restart (the mount is stuck)"
       multipass restart "$vm" </dev/null
-      TIMEOUT=180 wait_until "/mnt/chandy-logs mounted in $vm" on "$ip" 'mountpoint -q /mnt/chandy-logs' 2>/dev/null
+      TIMEOUT=180 wait_until "/mnt/chandy-logs mounted in $vm" mounted_on "$ip"
     fi
   fi
   info "$vm ready (docker, ssh, /mnt/chandy-logs)"
@@ -130,6 +132,8 @@ esac
 GOOS=linux GOARCH=$ARCH go build -o "$STATE/bin/node" ./cmd/node
 GOOS=linux GOARCH=$ARCH go build -o "$STATE/bin/collector" ./cmd/collector
 info "$STATE/bin (linux/$ARCH)"
+BIN_SUM=$(cat "$STATE/bin/node" "$STATE/bin/collector" | shasum | cut -c1-16)
+BIN_CHANGED=""
 
 step ".env and files of every VM"
 url() { echo "amqp://$R_USER:$R_PASS@$1:5672/"; }
@@ -156,9 +160,11 @@ EOF
   $SSH "ubuntu@$ip" 'mkdir -p chandy-lamport/bin chandy-lamport/deploy chandy-lamport/logs'
   # a running binary cannot be overwritten ("text file busy"): upload
   # under another name and rename, the running processes keep the old file
+  # running nodes keep the old binary until they start again: note a change
+  [ "$(on "$ip" 'cat chandy-lamport/.bin-sum 2>/dev/null')" = "$BIN_SUM" ] || BIN_CHANGED=1
   $SCP "$STATE/bin/node" "ubuntu@$ip:chandy-lamport/bin/node.new"
   $SCP "$STATE/bin/collector" "ubuntu@$ip:chandy-lamport/bin/collector.new"
-  $SSH "ubuntu@$ip" 'cd chandy-lamport/bin && mv -f node.new node && mv -f collector.new collector'
+  $SSH "ubuntu@$ip" "cd chandy-lamport/bin && mv -f node.new node && mv -f collector.new collector && echo $BIN_SUM > ../.bin-sum"
   $SCP -r deploy/rabbitmq deploy/topology.json "ubuntu@$ip:chandy-lamport/deploy/"
   $SCP "$STATE/env.$vm" "ubuntu@$ip:chandy-lamport/.env"
   $SSH "ubuntu@$ip" 'chmod 600 chandy-lamport/.env'
@@ -228,7 +234,14 @@ if [ -n "$WITH_NODES" ]; then
   step "nodes and the collector"
   # shellcheck disable=SC1091
   . "$STATE/demo.env"
-  scripts/demo/00_start.sh
+  if [ -n "$BIN_CHANGED" ]; then
+    info "new binaries: all nodes start again"
+    scripts/demo/99_reset.sh --hard
+  else
+    scripts/demo/00_start.sh
+  fi
+elif [ -n "$BIN_CHANGED" ]; then
+  info "new binaries; running nodes keep the old ones until: scripts/demo/99_reset.sh --hard"
 fi
 
 cat <<EOF

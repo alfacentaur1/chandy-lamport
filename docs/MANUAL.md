@@ -5,21 +5,62 @@ Copy-paste commands for driving the running system by hand. Full API:
 
 ## Setup
 
-VMs (`scripts/vm/up.sh`):
+VMs (`scripts/vm/up.sh`), in every terminal:
 
 ```sh
-. .vm/demo.env     # N1..N5 = nodes 8081..8085, LOG_DIR = ~/chandy-logs
+cd ~/GolandProjects/chandy-lamport
+. .vm/demo.env
 ```
+
+Local (`scripts/demo/00_start.sh`), in every terminal:
+
+```sh
+cd ~/GolandProjects/chandy-lamport
+export N1=127.0.0.1:8081 N2=127.0.0.1:8082 N3=127.0.0.1:8083 N4=127.0.0.1:8084 N5=127.0.0.1:8085 LOG_DIR=logs
+```
+
+## Variables
+
+Set by `.vm/demo.env` (written by `scripts/vm/up.sh`; the addresses come
+from Multipass, `multipass list`):
+
+| Variable | Value | Used for |
+|---|---|---|
+| `N1` … `N5` | node IDs = REST addresses, e.g. `N4=192.168.252.3:8084` | `curl $N4/status`; `via=$N1` names a node |
+| `DEMO_IDS` | the five IDs, 8081 … 8085 | which nodes the scenario scripts drive |
+| `DEMO_VMS` | `vm1=192.168.252.2 vm2=… vm3=…` | VM name → address (multipass) |
+| `DEMO_TOPOLOGY` | `deploy/topology.json` | graph for a fresh start (ring + chord 8081–8083) |
+| `LOG_DIR` | `~/chandy-logs` | shared log folder; every node writes `<ip>_<port>.log` |
+| `STEP_INTERVAL` | `50ms` | one board per step; nodes started by the scripts |
+| `SSH`, `SSH_USER` | ssh with the key in `.vm/`, user `ubuntu` | scripts reach the VMs |
+
+Which node runs where (and so which VM to start it on):
 
 | | N1 | N2 | N3 | N4 | N5 |
 |---|---|---|---|---|---|
+| port | 8081 | 8082 | 8083 | 8084 | 8085 |
 | VM | vm1 | vm2 | vm3 | vm2 | vm3 |
 
-Local (`scripts/demo/00_start.sh`):
+In a REST call the variable before the path is the node that gets the
+request; a variable in `via=` is another node it should use:
+`curl -s -XPOST "$N4/revive?via=$N1"` = "8084, revive and join through 8081".
 
-```sh
-export N1=127.0.0.1:8081 N2=127.0.0.1:8082 N3=127.0.0.1:8083 N4=127.0.0.1:8084 N5=127.0.0.1:8085 LOG_DIR=logs
-```
+Other settings, only if you want to change them:
+
+| Where | Variable | Default | Meaning |
+|---|---|---|---|
+| `.env` on each VM (from `up.sh`) | `FAILURE_TIMEOUT` | `10s` (locally `6s`) | silence before a node is declared dead |
+| | `ELECTION_TIMEOUT` | `6s` (locally `3s`) | wait for OK / COORDINATOR in an election |
+| | `HEARTBEAT_INTERVAL` | `1s` | heartbeat to the leader |
+| | `AMQP_URL`, `LOG_DIR`, `STEP_INTERVAL` | from `up.sh` | brokers (own VM first), log folder, step |
+| shell, before `scripts/vm/up.sh` | `VM_FAILURE_TIMEOUT`, `VM_ELECTION_TIMEOUT` | `10s`, `6s` | written into the VMs' `.env` |
+| | `VM_CPUS`, `VM_MEMORY`, `VM_DISK` | `2`, `2G`, `10G` | size of a new VM |
+| shell, before a scenario | `DEMO_TIMEOUT` | `90` | seconds a scenario waits for one step |
+| | `NODE_FLAGS` | `-v` | flags of nodes the scripts start (`-v` logs every message) |
+| | `NO_COLOR=1` | | no colours in the output |
+
+Timeouts must be the same on every node; after changing them run
+`scripts/vm/up.sh --no-nodes` and `scripts/demo/99_reset.sh --hard`.
 
 ## Watch
 
@@ -35,7 +76,7 @@ Key events of all nodes in Lamport order:
 go run ./cmd/lclog -match 'msg=(COMPUTE_START|COMPUTE_RESTARTED|SNAPSHOT_START|SNAPSHOT_COMPLETE|RECORDED|KILLED|REVIVE_START|REVIVED|NODE_DOWN|LEADER_DOWN|LEADER_ELECTED|ROLLBACK_START|ROLLBACK_APPLIED|LEAVE_START|WORK_HANDED_OVER|LEAVE_SENT|LEAVE_FORWARDED|NODE_LEFT|NODE_JOINED|JOINED|FENCED|TERMINATION_DETECTED)( |$)' $LOG_DIR/*.log | tail -25
 ```
 
-Viewer: `https://localhost:8443/?load`, then *Load logs from server*.
+Viewer: `https://localhost:8443/?load` (loads the logs on opening; later *Load logs from server* reloads them).
 
 ## API
 
@@ -120,11 +161,15 @@ The process is gone, so revive does not apply. Start it alone, then join
 over REST (VM of the node from the table above):
 
 ```sh
-.vm/vm vm3 "cd chandy-lamport && set -a && . ./.env && set +a && { nohup bin/node -v -id $N5 >>logs/8085.out 2>&1 </dev/null & }"
+.vm/vm vm3 "cd chandy-lamport && set -a && . ./.env && set +a && { nohup bin/node -v -id $N5 >>logs/192.168.252.4_8085.out 2>&1 </dev/null & }"
 sleep 2; curl -s -XPOST "$N5/join?via=$N1"
 ```
 
-Local: `set -a; . ./.env; set +a; bin/node -v -id $N5 >>logs/127.0.0.1_8085.out 2>&1 &`
+Local (the pid goes to `logs/pids`, so `99_reset.sh --hard` stops it too):
+
+```sh
+set -a; . ./.env; set +a; STEP_INTERVAL=50ms bin/node -v -id $N5 >>logs/127.0.0.1_8085.out 2>&1 & echo $! >>logs/pids
+```
 
 ## 5 → 1 → 5
 
@@ -151,8 +196,8 @@ Every live, non-killed node: `terminated: true`, `totalSolutions: 10`.
 Starting 8083 and 8085 alone (both on vm3):
 
 ```sh
-.vm/vm vm3 "cd chandy-lamport && set -a && . ./.env && set +a && { nohup bin/node -v -id $N3 >>logs/8083.out 2>&1 </dev/null & }"
-.vm/vm vm3 "cd chandy-lamport && set -a && . ./.env && set +a && { nohup bin/node -v -id $N5 >>logs/8085.out 2>&1 </dev/null & }"
+.vm/vm vm3 "cd chandy-lamport && set -a && . ./.env && set +a && { nohup bin/node -v -id $N3 >>logs/192.168.252.4_8083.out 2>&1 </dev/null & }"
+.vm/vm vm3 "cd chandy-lamport && set -a && . ./.env && set +a && { nohup bin/node -v -id $N5 >>logs/192.168.252.4_8085.out 2>&1 </dev/null & }"
 ```
 
 Automated: `scripts/demo.sh 13a`, `13b`.

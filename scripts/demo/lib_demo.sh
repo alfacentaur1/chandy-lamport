@@ -10,7 +10,7 @@
 # Environment:
 #   DEMO_IDS       node IDs, default 127.0.0.1:8081 … 127.0.0.1:8085
 #   DEMO_TOPOLOGY  default topologies/demo5.json (a ring of 5 with the
-#                  chord 8081-8083; on the VMs deploy/topology-3vm.json)
+#                  chord 8081-8083; on the VMs deploy/topology.json from up.sh)
 #   STEP_INTERVAL  step of the nodes started by the demo, default 50ms
 #   NODE_FLAGS     flags of nodes started again, default -v
 #   DEMO_TIMEOUT   seconds per wait, default 90
@@ -33,7 +33,9 @@ export NODE_FLAGS=${NODE_FLAGS--v}
 TIMEOUT=${DEMO_TIMEOUT:-90} # per wait; lib.sh has set its own 600 already
 DEMO_STATE=${LOG_DIR}/demo-state # what 13a removed, for 13b
 
-if [ -z "${AMQP_URL:-}" ] && [ -f .env ]; then
+# The local .env (brokers of this machine); not with .vm/demo.env, whose
+# LOG_DIR and STEP_INTERVAL it must not override.
+if [ -z "${AMQP_URL:-}" ] && [ -z "${DEMO_VMS:-}" ] && [ -f .env ]; then
   set -a; . ./.env; set +a
 fi
 
@@ -70,7 +72,8 @@ DEMO_CLEANUP=""
 demo_end() {
   local rc=$? dt=$((SECONDS - DEMO_T0))
   trap - EXIT
-  if [ -n "$DEMO_CLEANUP" ]; then eval "$DEMO_CLEANUP" >/dev/null 2>&1 || true; fi
+  # in a subshell: a die inside the cleanup must not end the EXIT trap before PASS/FAIL
+  if [ -n "$DEMO_CLEANUP" ]; then (eval "$DEMO_CLEANUP") >/dev/null 2>&1 || true; fi
   if [ "$rc" -eq 0 ] && [ "$DEMO_FAILS" -eq 0 ]; then
     printf '\n%s%sPASS%s  %s  (%ds)\n' "$CB" "$CGRN" "$C0" "$DEMO_TITLE" "$dt"
   else
@@ -390,6 +393,11 @@ vm_of() {
   return 0
 }
 
+# reachable HOST and mounted HOST: quiet checks for wait_until (its timeout
+# message still shows).
+reachable() { on_host "$1" true 2>/dev/null; }
+mounted() { on_host "$1" "mountpoint -q /mnt/chandy-logs" 2>/dev/null; }
+
 # fix_mount VM HOST makes sure the shared log folder is mounted in VM.
 # After a power off Multipass may list the mount while it is gone in the
 # VM, and its sshfs process cannot be stopped: a clean restart of the VM
@@ -402,7 +410,7 @@ fix_mount() {
   info "multipass restart $1 (the log folder was not mounted)"
   multipass restart "$1" </dev/null >/dev/null 2>&1 || true
   # Multipass mounts the folder a few seconds after sshd is up
-  wait_until "/mnt/chandy-logs mounted in $1" on_host "$2" "mountpoint -q /mnt/chandy-logs" 2>/dev/null >/dev/null
+  wait_until "/mnt/chandy-logs mounted in $1" mounted "$2" >/dev/null
 }
 
 # vms_up starts every VM of DEMO_VMS that is not running and waits for ssh.
@@ -410,10 +418,10 @@ vms_up() {
   local p
   [ -n "${DEMO_VMS:-}" ] && command -v multipass >/dev/null || return 0
   for p in $DEMO_VMS; do
-    if ! multipass info "${p%%=*}" 2>/dev/null | grep -q '^State: *Running'; then
+    if ! multipass info "${p%%=*}" 2>/dev/null | grep -c '^State: *Running' >/dev/null; then
       info "multipass start ${p%%=*}"
       multipass start "${p%%=*}" >/dev/null
-      wait_until "ssh to ${p%%=*}" on_host "${p#*=}" true >/dev/null 2>&1
+      wait_until "ssh to ${p%%=*}" reachable "${p#*=}" >/dev/null
     fi
     fix_mount "${p%%=*}" "${p#*=}"
   done

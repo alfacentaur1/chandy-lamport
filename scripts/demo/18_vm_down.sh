@@ -44,7 +44,7 @@ check "2 of 3 brokers still a cluster" brokers_ok 2
 say "multipass start $VM: the broker rejoins, the node starts again with -join"
 mark_logs
 multipass start "$VM"
-wait_until "ssh to $VM" on_host "$H" true >/dev/null 2>&1
+wait_until "ssh to $VM" reachable "$H" >/dev/null
 [ "$(multipass info "$VM" | awk '/^IPv4/ {print $2}')" = "$H" ] || die "$VM came back with another address: scripts/vm/up.sh"
 fix_mount "$VM" "$H"
 rmq_on "$H" up -d >/dev/null 2>&1

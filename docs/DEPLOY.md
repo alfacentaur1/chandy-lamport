@@ -711,8 +711,8 @@ leave it healthy; `13a` (5 → 1) is followed by `13b` (1 → 5).
 
 The nodes run with `-step-interval 50ms` (`STEP_INTERVAL`), so N=5 or 6
 takes a few seconds and N=8 about 25 s; this changes only the speed of
-the computation, not the failure detection (heartbeats, 6 s) or the
-delay limit.
+the computation, not the failure detection (6 s locally, 10 s on the
+VMs of `scripts/vm/up.sh`) or the delay limit.
 
 Locally:
 
@@ -724,19 +724,22 @@ scripts/demo.sh 01                      # …
 scripts/demo/99_reset.sh                # back to 5 healthy nodes (--hard: start anew)
 ```
 
-On the three VMs: start the nodes as in section 9 with
-`STEP_INTERVAL=50ms` in every `.env` (and `-v`), then on the Mac
+On the three VMs: `scripts/vm/up.sh` sets everything up and writes
+`.vm/demo.env`; see `docs/DEMO_VM.md`.
 
 ```sh
-export DEMO_IDS="192.168.64.2:8081 192.168.64.3:8082 192.168.64.4:8083 192.168.64.3:8084 192.168.64.4:8085"
-export LOG_DIR=$HOME/chandy-logs SSH_USER=ubuntu
-export DEMO_BROKER_STOP="ssh ubuntu@192.168.64.2 'cd chandy-lamport && docker compose -f deploy/rabbitmq/compose-node.yml --env-file .env stop rabbit'"
-export DEMO_BROKER_START="ssh ubuntu@192.168.64.2 'cd chandy-lamport && docker compose -f deploy/rabbitmq/compose-node.yml --env-file .env start rabbit'"
+scripts/vm/up.sh
+. .vm/demo.env
 scripts/demo.sh 01
 ```
 
-(`00_start.sh` starts nodes only on this machine; on the VMs the nodes
-are started by hand. `99_reset.sh` repairs over REST and ssh.)
+With node IDs that are not on this machine the scenarios run in VM
+mode: `00_start.sh`, `99_reset.sh` and `demo.sh all` stop and start the
+nodes on the VMs over ssh with `DEMO_TOPOLOGY`, which must exist on the
+VMs too (`up.sh` copies `deploy/topology.json` there). On VMs set up by
+hand as in sections 2-9, export `DEMO_IDS`, `DEMO_TOPOLOGY` (a topology
+file present in `~/chandy-lamport` on every VM), `LOG_DIR` and
+`SSH_USER` the same way before running a scenario.
 
 ## 17. The day before
 

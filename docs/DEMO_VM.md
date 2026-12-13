@@ -26,7 +26,10 @@ scripts/vm/up.sh       # VMs, Docker, shared logs, binaries, .env, brokers, node
 ```
 
 The first run creates the VMs (a few minutes); later runs take about a
-minute and also redeploy changed binaries and broker config. After a Mac
+minute. Changed binaries are uploaded and the nodes start again with
+them; a changed broker config restarts all three brokers. With
+`--no-nodes` the running nodes keep the old binaries until
+`scripts/demo/99_reset.sh --hard`. After a Mac
 restart run `up.sh` again: the VMs may get new addresses.
 
 On the VMs the nodes use `FAILURE_TIMEOUT=10s`, `ELECTION_TIMEOUT=6s`:

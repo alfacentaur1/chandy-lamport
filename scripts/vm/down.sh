@@ -13,7 +13,7 @@ cd "$(dirname "$0")/../.."
 
 for p in $DEMO_VMS; do
   vm=${p%%=*} ip=${p#*=}
-  if multipass info "$vm" 2>/dev/null | grep -q '^State: *Running'; then
+  if multipass info "$vm" 2>/dev/null | grep -c '^State: *Running' >/dev/null; then
     $SSH -o BatchMode=yes -o ConnectTimeout=5 "$SSH_USER@$ip" "pkill -f 'bin/(node|collector) ' || true" || true
     echo "$vm: nodes stopped"
   fi
