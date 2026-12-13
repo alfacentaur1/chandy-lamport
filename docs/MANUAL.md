@@ -19,6 +19,14 @@ cd ~/GolandProjects/chandy-lamport
 export N1=127.0.0.1:8081 N2=127.0.0.1:8082 N3=127.0.0.1:8083 N4=127.0.0.1:8084 N5=127.0.0.1:8085 LOG_DIR=logs
 ```
 
+Start from a fresh system, so that 8081 is the leader as the examples
+below assume (after a leader failure it is another node; `curl -s
+$N1/status | jq -r .leader` tells which):
+
+```sh
+scripts/demo/99_reset.sh --hard
+```
+
 ## Variables
 
 Set by `.vm/demo.env` (written by `scripts/vm/up.sh`; the addresses come
@@ -85,7 +93,7 @@ Viewer: `https://localhost:8443/?load` (loads the logs on opening; later *Load l
 | `curl -s $N1/status \| jq` | node state |
 | `curl -s -XPOST "$N3/compute?n=8"` | start N-queens on any node; spreads to all (alias `/startWork`) |
 | `curl -s -XPOST $N2/snapshot` | start a Chandy-Lamport snapshot |
-| `curl -s $N1/snapshot/last \| jq` | last complete snapshot (ask the leader) |
+| `curl -s "$(curl -s $N1/status | jq -r .leader)/snapshot/last" \| jq` | last complete snapshot; only the leader and its successor keep it, so this asks the current leader |
 | `curl -s -XPOST "$N1/setDelay?send=1000ms&recv=0s&jitter=0s"` | message delays of a node |
 | `curl -s -XPOST $N4/kill` | cut the node's messaging; its API keeps running |
 | `curl -s -XPOST "$N4/revive?via=$N1"` | restore a killed node; it rejoins through `via` |
@@ -106,7 +114,7 @@ Consistent cut and its invariant:
 ```sh
 curl -s -XPOST "$N1/compute?n=8"; sleep 3
 curl -s -XPOST $N2/snapshot; sleep 2
-curl -s $N1/snapshot/last | jq '{id, epoch, report}'
+curl -s "$(curl -s $N1/status | jq -r .leader)/snapshot/last" | jq '{id, epoch, report}'
 ```
 
 `report.total` (solutions + solutions reachable from the remaining boards)
@@ -119,7 +127,7 @@ repeats the snapshot until one records a board in a channel
 ```sh
 for n in $N1 $N2 $N3 $N4 $N5; do curl -s -XPOST "$n/setDelay?send=1000ms&recv=0s&jitter=0s"; echo; done
 curl -s -XPOST "$N1/compute?n=8"; echo; sleep 3
-for i in 1 2 3 4 5 6; do curl -s -XPOST $N4/snapshot >/dev/null; sleep 6; r=$(curl -s $N1/snapshot/last | jq -c '{id, report}'); echo "$r"; echo "$r" | grep -q '"inChannels":[1-9]' && break; done
+for i in 1 2 3 4 5 6; do curl -s -XPOST $N4/snapshot >/dev/null; sleep 6; r=$(curl -s "$(curl -s $N1/status | jq -r .leader)/snapshot/last" | jq -c '{id, report}'); echo "$r"; echo "$r" | grep -q '"inChannels":[1-9]' && break; done
 for n in $N1 $N2 $N3 $N4 $N5; do curl -s -XPOST "$n/setDelay?send=0s&recv=0s&jitter=0s"; echo; done
 ```
 
