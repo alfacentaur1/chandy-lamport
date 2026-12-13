@@ -104,6 +104,12 @@ func Evaluate(id int, results []transport.SnapshotResult) Report {
 	}
 
 	rep.Total += rep.Solutions
-	rep.Terminated = rep.Remaining == 0
+	// A snapshot whose every part has N 0 was taken before the computation
+	// (or with none): it says nothing about its end.
+	n := 0
+	for _, r := range results {
+		n = max(n, r.N)
+	}
+	rep.Terminated = rep.Remaining == 0 && n > 0
 	return rep
 }

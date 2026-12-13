@@ -96,7 +96,7 @@ func (n *Node) electionTick(now time.Time) {
 		// No smaller node answered, so they are all dead and we win.
 		dead := n.smallerMembers()
 		for _, id := range dead {
-			n.removeMember(id, true, n.lastFrom[id].inc) // silent: the last one heard died
+			n.removeMember(id, true, n.silentInc(id))
 		}
 		n.becomeCoordinator()
 		for _, id := range dead {
@@ -172,7 +172,7 @@ func (n *Node) onLeaderDown() {
 	n.log.Info("LEADER_DOWN", "lc", n.clock.Tick(), "leader", old)
 	n.mem.leader = ""
 	if n.mem.members[old] {
-		n.removeMember(old, true, n.lastFrom[old].inc) // silent: the last one heard died
+		n.removeMember(old, true, n.silentInc(old))
 	}
 	n.startElection()
 }

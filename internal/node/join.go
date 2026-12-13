@@ -109,6 +109,12 @@ func (n *Node) joinTick(now time.Time) {
 		if n.resolveJoin(now) {
 			return
 		}
+		// No answer from via in time: it may be dead or gone. Go on to the
+		// next candidate (a node that answers redirects to the leader).
+		if c := sortedKeys(n.joining.cands); len(c) > 1 {
+			i := slices.Index(c, n.joining.via)
+			n.joining.via = c[(i+1)%len(c)]
+		}
 		n.sendJoin(n.joining.via)
 	}
 }

@@ -3,6 +3,7 @@ package node
 import (
 	"log/slog"
 	"testing"
+	"time"
 
 	"chandy-lamport-global-snapshot/internal/topology"
 	"chandy-lamport-global-snapshot/internal/transport"
@@ -173,5 +174,108 @@ func TestNodeDownAfterNewIncarnation(t *testing.T) {
 	n.handle(transport.Msg{Type: transport.TypeConnect, From: "A", Inc: 1, Seq: 3, Node: "C"})
 	if !n.firstDelivery(transport.Msg{Type: transport.TypeWorkRequest, From: "C", Inc: 200, Seq: 2}) {
 		t.Errorf("message of the live incarnation 200 dropped (dead incarnation noted: %d)", n.deadInc["C"])
+	}
+}
+
+// countType counts the messages of type typ in q.
+func countType(q []transport.Msg, _ string, typ transport.MsgType) int {
+	k := 0
+	for _, m := range q {
+		if m.Type == typ {
+			k++
+		}
+	}
+	return k
+}
+
+// Leader a is killed and revived through b before b notices a's failure.
+// b redirects the JOIN (leader still a), then times out the leader:
+// onLeaderDown marks the last incarnation heard (the NEW one) dead, and
+// every later JOIN of the revived a is dropped.
+func TestLeaderRevivedBeforeLeaderDown(t *testing.T) {
+	tr := &queueTransport{q: map[string][]transport.Msg{}}
+	nodes := triangle(tr, "a")
+	old := nodes["a"]
+	old.send("b", transport.Msg{Type: transport.TypeCoordinator})
+	tr.deliver(t, nodes, "a", "b")
+	time.Sleep(time.Millisecond)
+	// revive: a new incarnation of a
+	old.killed = true
+	a2 := New("a", []string{"b", "c"}, tr, slog.New(slog.DiscardHandler))
+	a2.startMembership()
+	a2.clearState()
+	nodes["a"] = a2
+	if _, err := a2.startJoin("b"); err != nil {
+		t.Fatal(err)
+	}
+	tr.deliver(t, nodes, "a", "b") // JOIN -> b redirects to a
+	tr.q["a"] = nil
+	nodes["b"].onLeaderDown() // b's lastAck runs out
+	t.Logf("b leader=%q deadInc[a]=%d a2.inc=%d", nodes["b"].mem.leader, nodes["b"].deadInc["a"], a2.inc)
+	a2.sendJoin("b")
+	tr.q["a"] = nil
+	tr.deliver(t, nodes, "a", "b")
+	if countType(tr.q["a"], "a", transport.TypeJoinAck) == 0 {
+		t.Errorf("revived a got no JOIN_ACK from new leader b; queue for a: %v", len(tr.q["a"]))
+	}
+}
+
+// The leader a is killed; before its failure is noticed, c leaves with
+// heir a (its smallest neighbor). b notices the leader down (no NODE_DOWN
+// is broadcast on that path), becomes leader and rolls back; c gets its
+// part back and must hand it to a live member, not to the dead heir a
+// (then removed as left, nothing would recover those boards).
+func TestLeaveHeirIsDeadLeader(t *testing.T) {
+	tr := &queueTransport{q: map[string][]transport.Msg{}}
+	nodes := triangle(tr, "a")
+	c0 := transport.Compute{Clock: 1, Node: "a", N: 6}
+	parts := map[string]transport.SnapshotResult{
+		"a": {Node: "a", N: 6, Pending: [][]int{{0}}},
+		"b": {Node: "b", N: 6, Pending: [][]int{{1}}},
+		"c": {Node: "c", N: 6, Pending: [][]int{{2}, {3}}},
+	}
+	for _, n := range nodes {
+		n.compute, n.computeN = c0, 6
+		n.app = AppState{N: 6}
+		n.lastComplete = completeSnapshot{id: 1, parts: parts}
+	}
+	nodes["c"].app.Pending = [][]int{{2}, {3}}
+	nodes["a"].killed = true // POST /kill
+	if err := nodes["c"].startLeave(); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("c heir=%s", nodes["c"].heir)
+	nodes["b"].onLeaderDown()
+	nodes["b"].rollbackIfNeeded()
+	tr.drain(nodes, 3, "c")
+	nodes["c"].sendLeave() // resend after failureTimeout, now to b
+	tr.drain(nodes, 3, "b", "c")
+	// The boards c handed to a before the rollback are restored by it from the
+	// snapshot; those after it must go to a live node. All 4 are at b now.
+	if got := len(nodes["b"].app.Pending); got != 4 {
+		t.Errorf("b holds %d boards after the rollback and c's leave, want all 4", got)
+	}
+}
+
+// c is killed, then the leader a dies; /revive of c without via joins
+// through the last leader it knew (a) and never tries anyone else.
+func TestReviveViaDeadLeader(t *testing.T) {
+	tr := &queueTransport{q: map[string][]transport.Msg{}}
+	nodes := triangle(tr, "a")
+	c := nodes["c"]
+	if err := c.kill(); err != nil {
+		t.Fatal(err)
+	}
+	nodes["a"].killed = true
+	via, err := c.revive("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		c.joinTick(time.Now().Add(time.Hour))
+	}
+	t.Logf("via=%s joins to a=%d to b=%d", via, countType(tr.q["a"], "a", transport.TypeJoin), countType(tr.q["b"], "b", transport.TypeJoin))
+	if countType(tr.q["b"], "b", transport.TypeJoin) == 0 {
+		t.Errorf("revived c only ever sends JOIN to the dead leader %s", via)
 	}
 }

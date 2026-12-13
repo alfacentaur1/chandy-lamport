@@ -77,6 +77,7 @@ type Node struct {
 	lastFrom   map[string]msgOrder  // newest message seen per sender
 	deadInc    map[string]int64     // per node, the newest incarnation known to be dead
 	joinedInc  map[string]int64     // leader: per node, the incarnation it admitted by JOIN
+	workInc    map[string]int64     // per node, the incarnation of its last message other than JOIN
 	netUp      bool                 // the transport is connected
 	netDownAt  time.Time            // when the connection was lost
 	fencedSent map[string]time.Time // leader: when FENCED last went to a node
@@ -111,6 +112,7 @@ func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger
 		lastFrom:   make(map[string]msgOrder),
 		deadInc:    make(map[string]int64),
 		joinedInc:  make(map[string]int64),
+		workInc:    make(map[string]int64),
 		netUp:      true,
 		fencedSent: make(map[string]time.Time),
 	}

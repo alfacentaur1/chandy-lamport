@@ -287,6 +287,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 **How it starts**
 - At startup with `-join <via>`: `Run` calls `startJoin` instead of an election (`node.go`, `join.go`).
 - With `POST /join?via=` on a running lone node (`join.go`).
+- A join that gets no answer from `via` within `failureTimeout` sends the next JOIN to the next candidate (former members and neighbors of a revived or fenced node, and nodes named in JOIN_REDIRECT): `via` may be dead or gone (`joinTick`).
 - `POST /join?via=` on a node that is already joining does not start a second join: it waits for the same JOIN_ACK. With a different `via` the join switches to it (JOIN goes there at once, resends go there too); with the same `via` nothing changes (`join.go`).
 
 **Message flow**
@@ -369,7 +370,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 - on NODE_DOWN of its heir picks another one (`HEIR_CHANGED`) and sends LEAVE again;
 - resends LEAVE (every `failureTimeout` until LEAVE_ACK) to the leader directly, not to the heir, which may be dead or leaving;
 - answers WORK_REQUEST with an empty TASK;
-- applies a ROLLBACK and then hands everything over again;
+- applies a ROLLBACK and then hands everything over again, to a member the ROLLBACK lists: if the heir is not among them (e.g. it was the dead leader), first to a live neighbor, else to the leader (`HEIR_CHANGED reason=rollback`);
 - takes the sender of a COORDINATOR as the new leader;
 - ignores all other messages (Debug);
 - takes no new work in `step` (`app.go`);
@@ -449,7 +450,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 **Incarnations and duplicates** (`fence.go`, `node.go`)
 - Every message carries `inc` (the sender's incarnation: its creation time in ns, new after revive or fencing) and `seq` (1, 2, … per incarnation).
 - Messages of one sender arrive in order, so a message not newer than the last one from its sender is dropped: same `inc` and `seq` ≤ last → `DUPLICATE, message dropped` (Warn; RabbitMQ delivered it again after a lost ack); smaller `inc` → `OLD_INCARNATION, message dropped` (Debug). Messages without `inc` (collector, tests) are not checked.
-- Dead incarnations: when a node is declared dead, every node remembers the dead incarnation (`deadInc`): the one NODE_DOWN carries (`DeadInc`), the last one heard from a node that went silent, or 0 (unknown) for a node listed dead in a HEARTBEAT_ACK. Never simply the last one heard when the news comes from the leader: a node revived before its failure was noticed may already have sent from its new incarnation, which must not be marked dead (`removeMember`, `membership.go`). Messages of that incarnation or an older one are dropped for good (`DEAD_INCARNATION, message dropped`), also after the node joined again in a new incarnation: e.g. a COORDINATOR it sent just before it was fenced must not make it the leader again. While the node is still dead, such a message goes to the leader's fencing (above) instead. On a JOIN from a member (restarted before its failure was detected), the dead incarnation is the one before the JOIN's.
+- Dead incarnations: when a node is declared dead, every node remembers the dead incarnation (`deadInc`): the one NODE_DOWN carries (`DeadInc`), for a node that went silent the incarnation of its last message other than JOIN (`silentInc`: a JOIN may already come from the new incarnation of a node revived before its failure was noticed), or 0 (unknown) for a node listed dead in a HEARTBEAT_ACK. Never simply the last one heard when the news comes from the leader: a node revived before its failure was noticed may already have sent from its new incarnation, which must not be marked dead (`removeMember`, `membership.go`). Messages of that incarnation or an older one are dropped for good (`DEAD_INCARNATION, message dropped`), also after the node joined again in a new incarnation: e.g. a COORDINATOR it sent just before it was fenced must not make it the leader again. While the node is still dead, such a message goes to the leader's fencing (above) instead. On a JOIN from a member (restarted before its failure was detected), the dead incarnation is the one before the JOIN's.
 - A process started with `-join` purges its queue before it consumes (it may be the restart of a crashed node).
 
 ## 6. Computation

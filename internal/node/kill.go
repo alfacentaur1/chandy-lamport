@@ -82,6 +82,7 @@ func (n *Node) revive(via string) (string, error) {
 	}
 	n.killed = false
 	n.msgs = msgs
+	former := append(n.memberList(), n.neighborList()...) // where else it may join, if via is gone too
 	oldInc, pending, solutions := n.inc, len(n.app.Pending), n.app.Solutions
 	n.newIncarnation()
 	// The old state is dropped: its boards were given to the others by the
@@ -92,6 +93,7 @@ func (n *Node) revive(via string) (string, error) {
 	if _, err := n.startJoin(via); err != nil {
 		return "", err // cannot happen: the node is alone now
 	}
+	n.addJoinCandidates(former...)
 	return via, nil
 }
 
@@ -136,6 +138,7 @@ func (n *Node) clearState() {
 	n.mem.order = []string{n.ID}
 	n.deadInc = make(map[string]int64) // what it knew of dead incarnations is gone too
 	n.joinedInc = make(map[string]int64)
+	n.workInc = make(map[string]int64)
 	n.startMembership() // no leader, empty lastSeen and down
 }
 

@@ -166,8 +166,8 @@ func (n *Node) checkMembers() {
 			continue
 		}
 		if time.Since(seen) > n.mem.failureTimeout {
-			n.removeMember(id, true, n.lastFrom[id].inc) // silent: the last one heard died
-			n.broadcastNodeDown(id)                      // repair
+			n.removeMember(id, true, n.silentInc(id))
+			n.broadcastNodeDown(id) // repair
 		}
 	}
 }

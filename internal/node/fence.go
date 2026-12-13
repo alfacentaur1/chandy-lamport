@@ -86,7 +86,17 @@ func (n *Node) firstDelivery(m transport.Msg) bool {
 		prev = last.inc
 	}
 	n.lastFrom[m.From] = msgOrder{m.Inc, m.Seq, prev}
+	if m.Type != transport.TypeJoin {
+		n.workInc[m.From] = m.Inc
+	}
 	return true
+}
+
+// silentInc returns the incarnation of id that went silent: the one of
+// its last message other than JOIN. A JOIN may already come from a new
+// incarnation (revived before its failure was noticed), which is alive.
+func (n *Node) silentInc(id string) int64 {
+	return n.workInc[id]
 }
 
 // noteDeadInc remembers that incarnation inc of node id is dead.

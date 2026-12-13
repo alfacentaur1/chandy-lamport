@@ -1,6 +1,7 @@
 package node
 
 import (
+	"slices"
 	"time"
 
 	"chandy-lamport-global-snapshot/internal/transport"
@@ -204,8 +205,21 @@ func (n *Node) dispatchLeaving(m transport.Msg) {
 			n.sendLeave()
 		}
 	case transport.TypeRollback:
-		// A rollback planned before our LEAVE gives us a part again.
+		// A rollback planned before our LEAVE gives us a part again. The
+		// heir must be among the live members it lists: it may be the dead
+		// node the rollback is for (e.g. a dead leader, noticed by timeout,
+		// without a NODE_DOWN).
 		n.onRollback(m)
+		if !slices.Contains(m.Members, n.heir) {
+			n.heir = m.From
+			for _, nb := range n.neighborList() {
+				if nb != n.ID && slices.Contains(m.Members, nb) {
+					n.heir = nb
+					break
+				}
+			}
+			n.log.Info("HEIR_CHANGED", "lc", n.clock.Now(), "heir", n.heir, "reason", "rollback")
+		}
 		n.handOver()
 	default:
 		n.log.Debug("LEAVING, message ignored", "lc", n.clock.Now(), "from", m.From, "type", m.Type)
