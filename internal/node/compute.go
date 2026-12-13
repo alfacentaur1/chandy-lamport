@@ -176,7 +176,12 @@ func (n *Node) adoptCompute(c transport.Compute, from string) {
 // is therefore empty, and only messages of c count from its recorded
 // channels. The cut stays consistent and the snapshot can complete.
 func (n *Node) snapshotForNewCompute(c transport.Compute) {
-	n.snap.saved = &AppState{N: c.N}
+	// Saved before the node knew the computation: no boards and N 0. If
+	// every part is like that, the snapshot predates the computation
+	// (snapshotN 0): it neither ends it (checkTermination) nor is a state
+	// to roll back to (the rollback starts the computation again). With
+	// N set it looked like a finished computation with 0 solutions.
+	n.snap.saved = &AppState{}
 	n.snap.compute = c
 	for from, msgs := range n.snap.chRec {
 		var keep []transport.Msg

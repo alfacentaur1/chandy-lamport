@@ -301,7 +301,8 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
    - Aborts a running snapshot (`join.go`).
    - Adds X to the members and puts it at the end of the succession order (`join.go`).
    - Picks X's neighbors (see below) and adds the edges. It connects itself directly if it is one of them; otherwise it sends `CONNECT{Node: X}` (`join.go`).
-   - Sends `JOIN_ACK` with epoch, members, order, graph, X's neighbors and the computation (`compute`) (`join.go`).
+   - Sends `JOIN_ACK` with epoch, members, order, graph, X's neighbors, the computation (`compute`), whether it has ended and its total, and the newest snapshot ID (`join.go`). X takes the end at once (`onTerminationAck`), so it accepts a new computation right after joining, and its snapshots get newer IDs than the system's.
+   - A second JOIN of the incarnation it already admitted (resent, or sent to several candidates) gets the same JOIN_ACK again and nothing else (`JOIN_REPEATED`); it is not handled as a restart.
    - Logs `NODE_JOINED`.
 4. A node that gets CONNECT adds X as a neighbor, aborts its running snapshot and logs `EDGE_ADDED reason=join` (`join.go`).
 5. X handles JOIN_ACK (`join.go`):
@@ -363,7 +364,10 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 10. After that time `Run` logs `LEFT` and returns (`node.go`). The `cmd/node` process then exits.
 
 **Forwarding period** (`leave.go`): from `startLeave` until the end, the leaving node:
-- forwards every TASK with boards or solutions to the heir (`TASK_FORWARDED`);
+- forwards every TASK with boards or solutions to the heir (`TASK_FORWARDED`); a TASK from the heir itself (it leaves too and handed its boards to us) goes to another neighbor, else the leader, so boards never bounce between two leaving nodes;
+- passes a LEAVE of a node leaving through it on to the leader (`onLeave`);
+- on NODE_DOWN of its heir picks another one (`HEIR_CHANGED`) and sends LEAVE again;
+- resends LEAVE (every `failureTimeout` until LEAVE_ACK) to the leader directly, not to the heir, which may be dead or leaving;
 - answers WORK_REQUEST with an empty TASK;
 - applies a ROLLBACK and then hands everything over again;
 - takes the sender of a COORDINATOR as the new leader;
@@ -445,7 +449,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 **Incarnations and duplicates** (`fence.go`, `node.go`)
 - Every message carries `inc` (the sender's incarnation: its creation time in ns, new after revive or fencing) and `seq` (1, 2, … per incarnation).
 - Messages of one sender arrive in order, so a message not newer than the last one from its sender is dropped: same `inc` and `seq` ≤ last → `DUPLICATE, message dropped` (Warn; RabbitMQ delivered it again after a lost ack); smaller `inc` → `OLD_INCARNATION, message dropped` (Debug). Messages without `inc` (collector, tests) are not checked.
-- Dead incarnations: when a node is declared dead, every node remembers the incarnation it last heard from it (`deadInc`), and NODE_DOWN carries the leader's (`DeadInc`). Messages of that incarnation or an older one are dropped for good (`DEAD_INCARNATION, message dropped`), also after the node joined again in a new incarnation: e.g. a COORDINATOR it sent just before it was fenced must not make it the leader again. While the node is still dead, such a message goes to the leader's fencing (above) instead. On a JOIN from a member (restarted before its failure was detected), the dead incarnation is the one before the JOIN's.
+- Dead incarnations: when a node is declared dead, every node remembers the dead incarnation (`deadInc`): the one NODE_DOWN carries (`DeadInc`), the last one heard from a node that went silent, or 0 (unknown) for a node listed dead in a HEARTBEAT_ACK. Never simply the last one heard when the news comes from the leader: a node revived before its failure was noticed may already have sent from its new incarnation, which must not be marked dead (`removeMember`, `membership.go`). Messages of that incarnation or an older one are dropped for good (`DEAD_INCARNATION, message dropped`), also after the node joined again in a new incarnation: e.g. a COORDINATOR it sent just before it was fenced must not make it the leader again. While the node is still dead, such a message goes to the leader's fencing (above) instead. On a JOIN from a member (restarted before its failure was detected), the dead incarnation is the one before the JOIN's.
 - A process started with `-join` purges its queue before it consumes (it may be the restart of a crashed node).
 
 ## 6. Computation
@@ -461,7 +465,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 - COMPUTE_START is flooded along the edges: a node that gets a newer computation than its own takes it over (`adoptCompute`) and passes COMPUTE_START on to its other neighbors; the same or an older one is ignored. So it reaches every node within the graph's diameter of hops, without the leader.
 - Every TASK, WORK_REQUEST, SNAPSHOT_RESULT and KEEPER_SYNC carries the sender's computation (`computeCurrent`): a newer one is taken over at once, an older one is dropped (Debug `STALE_COMPUTE`). An old WORK_REQUEST gets an empty TASK with the newer computation, so its sender learns of it; an old TASK still ends the wait for work. MARK carries it too but is not filtered (below).
 - HEARTBEAT, HEARTBEAT_ACK, JOIN_ACK and ROLLBACK carry it too (`noteCompute`, `onJoinAck`, `onRollback`): a node that missed the flood (e.g. joined meanwhile) learns of it within a heartbeat. The leader stores only HEARTBEAT reports of its own computation (`noteReport`), and a HEARTBEAT_ACK's `Terminated` counts only for the same computation (`onTerminationAck`).
-- Taking over a newer computation (`adoptCompute`): the node drops the state of the older one (boards, solutions, snapshots, reports), stops waiting for work and, if terminated, resumes (`COMPUTATION_RESUMED`). A leaving node only passes COMPUTE_START on. A running snapshot is not aborted but moved to the new computation (`snapshotForNewCompute`, `SNAPSHOT_MOVED to the new computation`): the node saved its state before it knew of the new computation, so it held none of its boards then; its saved state becomes empty and only messages of the new computation stay in its recorded channels. The snapshot stays a consistent cut and can complete. A SNAPSHOT_RESULT carries the computation of the saved state.
+- Taking over a newer computation (`adoptCompute`): the node drops the state of the older one (boards, solutions, snapshots, reports), stops waiting for work and, if terminated, resumes (`COMPUTATION_RESUMED`). A leaving node only passes COMPUTE_START on. A running snapshot is not aborted but moved to the new computation (`snapshotForNewCompute`, `SNAPSHOT_MOVED to the new computation`): the node saved its state before it knew of the new computation, so it held none of its boards then; its saved state becomes empty (also N 0) and only messages of the new computation stay in its recorded channels. If every part is like that, the snapshot predates the computation: it neither ends it nor is a state to roll back to (a rollback then starts the computation again). The snapshot stays a consistent cut and can complete. A SNAPSHOT_RESULT carries the computation of the saved state.
 - Work: every idle node that is not terminated asks a random neighbor for work (WORK_REQUEST), so the boards spread from the origin by work stealing, one hop per answered request (backoff up to 4 s on idle nodes, see Steps).
 
 **Why the Lamport clock** (section 7 has the log side)
@@ -513,7 +517,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 | `Total` | `Solutions` + for every remaining board `queens.CountSolutions(board, N)`. The collector solves the remaining boards itself. |
 | `Terminated` | `Remaining == 0`. |
 
-- `SNAPSHOT_REPORT` also logs `epoch`, the epoch of the first result (`cmd/collector/main.go`).
+- `SNAPSHOT_REPORT` also logs `epoch`, the epoch of the first result, and `compute`, the computation of the results (`cmd/collector/main.go`). Results are grouped by snapshot ID and computation: a part sent by a node that saved its state before it learnt of a new computation is not added to that computation's parts.
 
 **Keepers** (`rollback.go`)
 - Every node also sends its result to the first 2 members of the succession order: the leader and its successor.
@@ -690,7 +694,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 | RESULT_RECV | Debug | lc, snapshot, node, have, want | 142 |
 | SNAPSHOT_TIMEOUT | Warn | lc, snapshot, have, missing | 154 |
 | COLLECTOR_STOP | Info | lc | 160 |
-| SNAPSHOT_REPORT | Info | lc, snapshot, epoch, nodes, solutions, remaining, inChannels, total, terminated | 168 |
+| SNAPSHOT_REPORT | Info | lc, snapshot, epoch, compute, nodes, solutions, remaining, inChannels, total, terminated | 168 |
 | computation finished | Info | lc, snapshot, solutions | 172 |
 | computation running | Info | lc, snapshot, found, expectedTotal | 174 |
 

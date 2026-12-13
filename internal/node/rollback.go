@@ -179,7 +179,9 @@ func (n *Node) startRollback() {
 
 	// Work of the dead nodes: saved boards, boards in their incoming
 	// channels and their solutions.
-	var dead []string
+	// Parts of nodes no longer members: dead ones failed, the others left
+	// after the snapshot (their part is still the state of the cut).
+	var dead, left []string
 	var boards [][]int
 	solutions := 0
 	for _, id := range slices.Sorted(maps.Keys(snap.parts)) {
@@ -187,7 +189,11 @@ func (n *Node) startRollback() {
 			continue
 		}
 		p := snap.parts[id]
-		dead = append(dead, id)
+		if n.mem.down[id] {
+			dead = append(dead, id)
+		} else {
+			left = append(left, id)
+		}
 		inBoards, inSolutions := taskWork(p.Channels)
 		boards = append(boards, p.Pending...)
 		boards = append(boards, inBoards...)
@@ -196,7 +202,7 @@ func (n *Node) startRollback() {
 
 	epoch := n.epoch + 1
 	n.log.Info("ROLLBACK_START", "lc", n.clock.Tick(), "epoch", epoch, "snapshot", snap.id,
-		"dead", dead, "boards", len(boards), "solutions", solutions, "members", members)
+		"dead", dead, "left", left, "boards", len(boards), "solutions", solutions, "members", members)
 
 	assigned := make(map[string][][]int) // round-robin over live nodes
 	for i, b := range boards {

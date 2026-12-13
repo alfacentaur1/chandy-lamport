@@ -208,3 +208,33 @@ func TestSnapshotOnRejoinedNode(t *testing.T) {
 	c.waitRepaired(t, "n2 joined again")
 	c.snapshot(t, "n2")
 }
+
+// A node that joins after the computation ended knows it at once from
+// the JOIN_ACK: it reports the total and accepts a new computation right
+// away, not only after its first HEARTBEAT_ACK.
+func TestJoinAfterTermination(t *testing.T) {
+	c := startCluster(t, topology.Ring(nodeIDs(3)))
+	c.waitRepaired(t, "start")
+	if _, err := c.nodes["n0"].StartCompute(8); err != nil {
+		t.Fatal(err)
+	}
+	c.waitTerminated(t, 1)
+	c.stop("n2")
+	c.waitRepaired(t, "n2 gone")
+
+	c.join("n2", "n0")
+	waitFor(t, "n2 joined", func() bool {
+		st, err := c.nodes["n2"].Status()
+		return err == nil && !st.Joining && st.Leader == "n0"
+	}, c)
+	st, err := c.nodes["n2"].Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Terminated || st.TotalSolutions != 92 {
+		t.Errorf("n2 after join: terminated %v, total %d; want true, 92", st.Terminated, st.TotalSolutions)
+	}
+	if _, err := c.nodes["n2"].StartCompute(6); err != nil {
+		t.Errorf("new computation on n2 right after the join: %v", err)
+	}
+}

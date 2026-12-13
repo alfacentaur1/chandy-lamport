@@ -108,7 +108,14 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	snaps := make(map[int]*pending) // snapshot ID -> results so far
+	// Results by snapshot and computation: a part sent by a node that saved
+	// its state before it learnt of a new computation must not be added up
+	// with the parts of that new computation.
+	type key struct {
+		id      int
+		compute transport.Compute
+	}
+	snaps := make(map[key]*pending) // results so far
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
@@ -125,7 +132,8 @@ func run() error {
 				continue
 			}
 
-			p := snaps[m.SnapshotID]
+			k := key{m.SnapshotID, m.Compute}
+			p := snaps[k]
 			if p == nil {
 				p = &pending{first: time.Now(), epoch: m.Epoch, results: make(map[string]transport.SnapshotResult)}
 				switch {
@@ -134,7 +142,7 @@ func run() error {
 				case g != nil:
 					p.want = topology.IDs(g)
 				}
-				snaps[m.SnapshotID] = p
+				snaps[k] = p
 			}
 			if _, dup := p.results[m.Snapshot.Node]; dup {
 				log.Warn("duplicate result", "lc", lc, "snapshot", m.SnapshotID, "node", m.Snapshot.Node)
@@ -144,15 +152,15 @@ func run() error {
 				"have", len(p.results), "want", p.want)
 
 			if p.complete(*nodes) {
-				delete(snaps, m.SnapshotID)
-				logReport(log, clock.Now(), p.epoch, collector.Evaluate(m.SnapshotID, values(p.results)))
+				delete(snaps, k)
+				logReport(log, clock.Now(), p.epoch, m.Compute, collector.Evaluate(m.SnapshotID, values(p.results)))
 			}
 
 		case <-ticker.C:
-			for id, p := range snaps {
+			for k, p := range snaps {
 				if time.Since(p.first) > *timeout {
-					delete(snaps, id)
-					log.Warn("SNAPSHOT_TIMEOUT", "lc", clock.Now(), "snapshot", id,
+					delete(snaps, k)
+					log.Warn("SNAPSHOT_TIMEOUT", "lc", clock.Now(), "snapshot", k.id, "compute", k.compute.String(),
 						"have", len(p.results), "missing", collector.Missing(p.want, p.results))
 				}
 			}
@@ -165,8 +173,8 @@ func run() error {
 }
 
 // logReport writes the evaluation of one snapshot.
-func logReport(log *slog.Logger, lc, epoch int, r collector.Report) {
-	log.Info("SNAPSHOT_REPORT", "lc", lc, "snapshot", r.SnapshotID, "epoch", epoch, "nodes", r.Nodes,
+func logReport(log *slog.Logger, lc, epoch int, c transport.Compute, r collector.Report) {
+	log.Info("SNAPSHOT_REPORT", "lc", lc, "snapshot", r.SnapshotID, "epoch", epoch, "compute", c.String(), "nodes", r.Nodes,
 		"solutions", r.Solutions, "remaining", r.Remaining, "inChannels", r.InChannels,
 		"total", r.Total, "terminated", r.Terminated)
 	if r.Terminated {

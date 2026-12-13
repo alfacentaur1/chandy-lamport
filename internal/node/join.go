@@ -226,14 +226,23 @@ func (n *Node) onJoin(m transport.Msg) {
 	if id == n.ID {
 		return
 	}
+	if n.mem.members[id] && n.joinedInc[id] == m.Inc && m.Inc != 0 {
+		// The same incarnation asks again (a resent JOIN, or one sent to
+		// several candidates): it is a member already. Answer again with
+		// what it has; a second admission would roll back and pick new
+		// neighbors that it never learns.
+		n.sendJoinAck(id, n.mem.graph[id])
+		n.log.Info("JOIN_REPEATED", "lc", n.clock.Now(), "node", id)
+		return
+	}
 	if n.mem.members[id] {
 		// Restarted before its failure was detected: its old state is
 		// gone, so handle it as a failure first (rollback follows). The
 		// dead incarnation is the one before this JOIN's.
-		n.removeMember(id, true)
-		n.deadInc[id] = n.lastFrom[id].prev
+		n.removeMember(id, true, n.lastFrom[id].prev)
 		n.broadcastNodeDown(id)
 	}
+	n.joinedInc[id] = m.Inc
 	if n.snapshotActive() {
 		n.abortSnapshot("join")
 	}
@@ -253,18 +262,28 @@ func (n *Node) onJoin(m transport.Msg) {
 		}
 	}
 
+	n.sendJoinAck(id, nbs)
+	n.log.Info("NODE_JOINED", "lc", n.clock.Now(), "node", id, "neighbors", nbs, "members", n.memberList())
+}
+
+// sendJoinAck sends id everything it needs to be a member, with nbs as
+// its neighbors.
+func (n *Node) sendJoinAck(id string, nbs []string) {
 	n.send(id, transport.Msg{
 		Type:      transport.TypeJoinAck,
 		Epoch:     n.epoch,
 		Members:   n.memberList(),
 		Order:     slices.Clone(n.mem.order),
 		Graph:     copyGraph(n.mem.graph),
-		Neighbors: nbs,
+		Neighbors: slices.Clone(nbs),
 		// the newest snapshot ID it knows: a snapshot started on the new
 		// node must be newer, or the others drop its MARKs as old
 		SnapshotID: n.nextSnapshotID() - 1,
+		// whether the computation has ended: else the new node takes it for
+		// running until the first HEARTBEAT_ACK and refuses a new one
+		Terminated: n.term.terminated,
+		Solutions:  n.term.total,
 	})
-	n.log.Info("NODE_JOINED", "lc", n.clock.Now(), "node", id, "neighbors", nbs, "members", n.memberList())
 }
 
 // pickNeighbors returns the neighbors for the new node id: via, if it
@@ -361,6 +380,8 @@ func (n *Node) onJoinAck(m transport.Msg) {
 	if len(n.app.Pending) == 0 {
 		n.app.N = m.Compute.N
 	}
+
+	n.onTerminationAck(m) // the computation may have ended already
 
 	close(n.joining.done)
 	n.joining = nil

@@ -166,8 +166,8 @@ func (n *Node) checkMembers() {
 			continue
 		}
 		if time.Since(seen) > n.mem.failureTimeout {
-			n.removeMember(id, true)
-			n.broadcastNodeDown(id) // repair
+			n.removeMember(id, true, n.lastFrom[id].inc) // silent: the last one heard died
+			n.broadcastNodeDown(id)                      // repair
 		}
 	}
 }
@@ -175,8 +175,11 @@ func (n *Node) checkMembers() {
 // removeMember forgets a node that failed (failed = true, needs a
 // rollback) or left (failed = false, handed its work over), repairs the
 // graph around it and cleans up what depended on it. Every node calls it
-// for every such node.
-func (n *Node) removeMember(id string, failed bool) {
+// for every such node. deadInc is the incarnation that died (0 =
+// unknown): its messages are dropped from now on. It is the one declared
+// dead, never simply the last one heard of: that may already be a new
+// incarnation of a node revived before its failure was noticed.
+func (n *Node) removeMember(id string, failed bool, deadInc int64) {
 	delete(n.mem.members, id)
 	delete(n.mem.lastSeen, id)
 	delete(n.term.reports, id)
@@ -184,7 +187,7 @@ func (n *Node) removeMember(id string, failed bool) {
 	event := "NODE_LEFT"
 	if failed {
 		n.mem.down[id] = true
-		n.noteDeadInc(id, n.lastFrom[id].inc)
+		n.noteDeadInc(id, deadInc)
 		event = "NODE_DOWN"
 	}
 	n.log.Info(event, "lc", n.clock.Tick(), "node", id, "members", n.memberList())
@@ -254,7 +257,7 @@ func (n *Node) onHeartbeatAck(m transport.Msg) {
 
 	for _, id := range m.Down {
 		if id != n.ID && n.mem.members[id] {
-			n.removeMember(id, true)
+			n.removeMember(id, true, 0) // incarnation unknown here; NODE_DOWN carries it
 		}
 	}
 
@@ -287,7 +290,7 @@ func (n *Node) onNodeDown(m transport.Msg) {
 		return // already removed
 	}
 	wasLeader := m.Node == n.mem.leader
-	n.removeMember(m.Node, true)
+	n.removeMember(m.Node, true, m.DeadInc)
 	if wasLeader {
 		n.mem.leader = "" // no heartbeats to the dead leader during the election
 		n.startElection()

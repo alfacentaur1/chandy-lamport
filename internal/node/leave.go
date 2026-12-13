@@ -106,17 +106,43 @@ func (n *Node) forwardTask(m transport.Msg) {
 		n.log.Warn("TASK dropped, no heir", "lc", n.clock.Now(), "from", m.From, "boards", len(m.Boards))
 		return
 	}
+	to := n.heir
+	if m.From == n.heir {
+		// From our own heir: it is leaving too (it handed its boards over
+		// to us). Sent back, the boards would bounce between us for ever.
+		to = n.otherHeir()
+	}
+	if to == "" {
+		n.log.Warn("TASK dropped, no heir", "lc", n.clock.Now(), "from", m.From, "boards", len(m.Boards))
+		return
+	}
 	// The boards keep the computation they came with.
-	n.send(n.heir, transport.Msg{Type: transport.TypeTask, N: m.N, Boards: m.Boards, Solutions: m.Solutions, Compute: m.Compute})
-	n.log.Info("TASK_FORWARDED", "lc", n.clock.Now(), "from", m.From, "to", n.heir,
+	n.send(to, transport.Msg{Type: transport.TypeTask, N: m.N, Boards: m.Boards, Solutions: m.Solutions, Compute: m.Compute})
+	n.log.Info("TASK_FORWARDED", "lc", n.clock.Now(), "from", m.From, "to", to,
 		"boards", len(m.Boards), "solutions", m.Solutions)
+}
+
+// otherHeir returns a node to pass work to other than the heir: another
+// neighbor, else the leader; "" if there is none.
+func (n *Node) otherHeir() string {
+	for _, nb := range n.neighborList() {
+		if nb != n.heir && nb != n.ID {
+			return nb
+		}
+	}
+	if l := n.mem.leader; l != "" && l != n.ID && l != n.heir {
+		return l
+	}
+	return ""
 }
 
 // sendLeave tells the leader, through the heir, that we leave;
 // repeated until LEAVE_ACK.
 func (n *Node) sendLeave() {
 	to := n.heir
-	if to == "" {
+	if to == "" || (n.leaveSent && n.mem.leader != "" && n.mem.leader != n.ID) {
+		// no heir, or a resend: the heir may be dead or leaving itself, so
+		// go to the leader directly (the boards went to the heir long ago)
 		to = n.mem.leader
 	}
 	if to != "" {
@@ -165,6 +191,18 @@ func (n *Node) dispatchLeaving(m transport.Msg) {
 		n.mem.leader = m.From // send the next LEAVE there
 	case transport.TypeComputeStart:
 		n.onComputeStart(m) // only passed on: the work is handed over
+	case transport.TypeLeave:
+		// A neighbor leaves through us while we leave too: pass it on to
+		// the leader, or it never gets its LEAVE_ACK.
+		n.onLeave(m)
+	case transport.TypeNodeDown:
+		// Our heir died: hand later work to another node and tell the
+		// leader directly.
+		if m.Node == n.heir {
+			n.heir = n.otherHeir()
+			n.log.Info("HEIR_CHANGED", "lc", n.clock.Now(), "dead", m.Node, "heir", n.heir)
+			n.sendLeave()
+		}
 	case transport.TypeRollback:
 		// A rollback planned before our LEAVE gives us a part again.
 		n.onRollback(m)
@@ -186,7 +224,7 @@ func (n *Node) onLeave(m transport.Msg) {
 		return
 	}
 	if n.mem.members[m.Node] {
-		n.removeMember(m.Node, false)
+		n.removeMember(m.Node, false, 0)
 		for _, to := range n.memberList() {
 			if to != n.ID {
 				n.send(to, transport.Msg{Type: transport.TypeNodeLeft, Node: m.Node})
@@ -203,7 +241,7 @@ func (n *Node) onNodeLeft(m transport.Msg) {
 		return
 	}
 	wasLeader := m.Node == n.mem.leader
-	n.removeMember(m.Node, false)
+	n.removeMember(m.Node, false, 0)
 	if wasLeader {
 		n.mem.leader = ""
 		n.startElection()
