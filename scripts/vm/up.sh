@@ -86,7 +86,7 @@ step "Docker, ssh key and the log folder in every VM"
 # puts the ssh key in place; everything else goes over ssh.
 on() { $SSH -o BatchMode=yes -o ConnectTimeout=5 "ubuntu@$1" "${@:2}"; }
 # quiet check for wait_until (its own messages, e.g. a timeout, still show)
-mounted_on() { on "$1" 'mountpoint -q /mnt/chandy-logs' 2>/dev/null; }
+reach_on() { on "$1" true 2>/dev/null; }
 for i in 0 1 2; do
   vm=${VMS[$i]} ip=${IPS[$i]}
   if ! on "$ip" true 2>/dev/null; then
@@ -100,17 +100,16 @@ for i in 0 1 2; do
   fi
   on "$ip" 'sudo docker image inspect rabbitmq:4.1-management >/dev/null 2>&1' ||
     { info "$vm: docker pull rabbitmq:4.1-management"; on "$ip" 'sudo docker pull -q rabbitmq:4.1-management >/dev/null'; }
-  if ! on "$ip" 'mountpoint -q /mnt/chandy-logs'; then
-    info "$vm: mount $MAC_LOGS at /mnt/chandy-logs"
-    # after a hard power off Multipass may still list the mount: drop it first
-    multipass umount "$vm:/mnt/chandy-logs" </dev/null >/dev/null 2>&1 || true
-    multipass mount "$MAC_LOGS" "$vm:/mnt/chandy-logs" </dev/null >/dev/null 2>&1 || true
-    if ! on "$ip" 'mountpoint -q /mnt/chandy-logs'; then
-      # its sshfs process is stuck: a clean restart of the VM mounts it again
-      info "$vm: multipass restart (the mount is stuck)"
-      multipass restart "$vm" </dev/null
-      TIMEOUT=180 wait_until "/mnt/chandy-logs mounted in $vm" mounted_on "$ip"
-    fi
+  # Native mount (QEMU 9p): there at every boot, also after a hard power
+  # off. The classic one (sshfs) came back only minutes after such a start.
+  if ! on "$ip" 'mount | grep -q " /mnt/chandy-logs type 9p"'; then
+    info "$vm: native mount of $MAC_LOGS at /mnt/chandy-logs (the VM restarts)"
+    multipass stop "$vm" </dev/null >/dev/null
+    multipass umount "$vm" </dev/null >/dev/null 2>&1 || true
+    multipass mount --type native "$MAC_LOGS" "$vm:/mnt/chandy-logs" </dev/null
+    multipass start "$vm" </dev/null >/dev/null
+    TIMEOUT=120 wait_until "ssh to $vm" reach_on "$ip"
+    on "$ip" 'mountpoint -q /mnt/chandy-logs' || die "/mnt/chandy-logs is not mounted in $vm"
   fi
   info "$vm ready (docker, ssh, /mnt/chandy-logs)"
 done

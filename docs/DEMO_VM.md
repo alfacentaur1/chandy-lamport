@@ -32,6 +32,15 @@ them; a changed broker config restarts all three brokers. With
 `scripts/demo/99_reset.sh --hard`. After a Mac
 restart run `up.sh` again: the VMs may get new addresses.
 
+The shared log folder is a native Multipass mount (QEMU 9p): it is
+there at every boot, also right after a hard power off; the classic
+sshfs mount came back only minutes later. `up.sh` switches a VM to it
+(restarting the VM once).
+
+Keep the Mac awake (`caffeinate`): while it sleeps the VMs stand still,
+the brokers lose each other and the cluster splits. `up.sh` notices a
+split cluster and restarts all three brokers.
+
 On the VMs the nodes use `FAILURE_TIMEOUT=10s`, `ELECTION_TIMEOUT=6s`:
 when a VM dies, the quorum queues it led need ~6 s for new leaders
 (`net_ticktime = 4` in `deploy/rabbitmq/rabbitmq.conf`).

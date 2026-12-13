@@ -90,11 +90,18 @@ multipass list                     # the IPv4 column: the VMs' addresses
 multipass shell vm1                # a shell in the VM (user ubuntu)
 ```
 
-Multipass mounts a folder of the Mac without settings in the VM:
+Multipass mounts a folder of the Mac without settings in the VM. Use a
+native mount (QEMU 9p): it is there at every boot, also right after a
+hard power off (section 11); the default sshfs mount can take minutes
+to come back then.
 
 ```sh
 mkdir -p ~/chandy-logs
-for vm in vm1 vm2 vm3; do multipass mount ~/chandy-logs $vm:/mnt/chandy-logs; done
+for vm in vm1 vm2 vm3; do
+  multipass stop $vm      # a native mount is added to a stopped VM
+  multipass mount --type native ~/chandy-logs $vm:/mnt/chandy-logs
+  multipass start $vm
+done
 ```
 
 For ssh from the Mac (the scripts need it, section 10) add your public
