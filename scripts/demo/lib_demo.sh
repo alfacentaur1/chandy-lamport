@@ -403,14 +403,23 @@ mounted() { on_host "$1" "mountpoint -q /mnt/chandy-logs" 2>/dev/null; }
 # VM, and its sshfs process cannot be stopped: a clean restart of the VM
 # mounts it again.
 fix_mount() {
-  on_host "$2" "mountpoint -q /mnt/chandy-logs" 2>/dev/null && return 0
+  local i
+  # After a start Multipass mounts the folder by itself, sometimes only
+  # after half a minute or more: wait for that first.
+  for ((i = 0; i < 45; i++)); do
+    mounted "$2" && return 0
+    sleep 2
+  done
+  info "/mnt/chandy-logs not mounted in $1 after 90 s: mount again"
   multipass umount "$1:/mnt/chandy-logs" </dev/null >/dev/null 2>&1 || true
   multipass mount "$LOG_DIR" "$1:/mnt/chandy-logs" </dev/null >/dev/null 2>&1 || true
-  on_host "$2" "mountpoint -q /mnt/chandy-logs" 2>/dev/null && return 0
-  info "multipass restart $1 (the log folder was not mounted)"
+  for ((i = 0; i < 15; i++)); do
+    mounted "$2" && return 0
+    sleep 2
+  done
+  info "multipass restart $1 (its sshfs mount is stuck)"
   multipass restart "$1" </dev/null >/dev/null 2>&1 || true
-  # Multipass mounts the folder a few seconds after sshd is up
-  wait_until "/mnt/chandy-logs mounted in $1" mounted "$2" >/dev/null
+  TIMEOUT=240 wait_until "/mnt/chandy-logs mounted in $1" mounted "$2" >/dev/null
 }
 
 # vms_up starts every VM of DEMO_VMS that is not running and waits for ssh.
