@@ -348,6 +348,8 @@ function build(files){
     else if(e.msg==='LEFT')add(e.node,'left','--gold',1,`${e.node} left the system; its process ends`);
     else if(e.msg==='JOINED'){downSeen.delete(e.node);add(e.node,'joined','--mark',0,`${e.node} joined through the leader ${e.f.leader??''}`)}}
   for(const e of rollbacks)flags.push({kind:'ev',e,label:'rollback',col:'--ctl',line:1,tip:`Rollback to snapshot #${e.f.snapshot??'?'}, epoch ${e.f.epoch??'?'}`});
+  // where the leader detected the end of a computation (TERMINATION_DETECTED), with the total
+  for(const e of evs)if(e.msg==='TERMINATION_DETECTED')flags.push({kind:'ev',e,label:'done '+(e.f.solutions??'?'),col:'--task',line:1,tip:`Computation ended: ${e.f.solutions??'?'} solutions (snapshot #${e.f.snapshot??'?'} found no boards left), detected by the leader ${e.node}`});
   for(const e of evs)if(e.msg==='COMPUTE_START'||e.msg==='COMPUTE_RESTARTED')flags.push({kind:'ev',e,label:e.msg==='COMPUTE_START'?'compute N='+(e.f.n??'?'):'restart',col:'--task',line:1,tip:e.msg==='COMPUTE_START'?`Computation ${e.f.compute??''} started on ${e.node}`:`No snapshot to roll back to: computation started again on ${e.node}`});
   flags.sort((p,r)=>p.e.i-r.e.i);
   const maxLc=evs.reduce((m,e)=>Math.max(m,e.lc),1),ts=evs.map(e=>e.t).filter(Boolean),t0=ts.length?Math.min(...ts):0,t1=ts.length?Math.max(...ts):1;
@@ -390,7 +392,8 @@ function focusView(d){
   const a=X(cs.at(-1));let b=a;
   for(const m of D.msgs)if((m.cat==='task'||m.cat==='mark')&&X(m.se)>=a)b=Math.max(b,X(m.re||m.se));
   for(const f of D.flags)if(X(f.e)>=a)b=Math.max(b,X(f.e));
-  const p=Math.max(S.mode==='lc'?3:50,(b-a)*.04);return{a:Math.max(d.a,a-p),b:Math.min(d.b,b+p)}}
+  // more room on the right: the label of the last flag (e.g. "done 92") goes right of it
+  const p=Math.max(S.mode==='lc'?3:50,(b-a)*.04);return{a:Math.max(d.a,a-p),b:Math.min(d.b,b+3*p)}}
 // focusSnap: show the cut of the last snapshot started by hand (else the last one) in the view.
 function focusSnap(){
   const ids=Object.keys(D.snaps).map(Number).filter(id=>{const e=D.snapE[id];return e&&X(e)>=S.view.a&&X(e)<=S.view.b});if(!ids.length)return;
