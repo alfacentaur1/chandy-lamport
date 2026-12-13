@@ -307,24 +307,28 @@ function build(files){
   for(const e of evs){const f=e.f;
     if(dbg){if(e.msg==='SEND')snd.push({a:e.node,b:f.to,type:f.type,e});else if(e.msg==='RECV')rcv.push({a:f.from,b:e.node,type:f.type,e})}
     else if(/^(MARK|TASK)_SENT$/.test(e.msg))snd.push({a:e.node,b:f.to,type:e.msg.slice(0,4),e});
-    else if(/^(WORK_HANDED_OVER|TASK_FORWARDED)$/.test(e.msg)&&f.to)snd.push({a:e.node,b:f.to,type:'TASK',e}); // a leaving node hands its boards over in a TASK
+    else if(/^(WORK_HANDED_OVER|TASK_FORWARDED)$/.test(e.msg)&&f.to&&+f.boards>0)snd.push({a:e.node,b:f.to,type:'TASK',e}); // a leaving node hands its boards over in a TASK
     else if(/^(MARK|TASK)_RECV$/.test(e.msg))rcv.push({a:f.from,b:e.node,type:e.msg.slice(0,4),e})}
   // With -v every message carries the sender's incarnation and number: pair SEND and RECV by them (a lost or
   // dropped message would shift a pairing by order). Without them, pair in order per channel and type.
   const q={},bySeq=new Map();for(const r of rcv){const f=r.e.f;if(f.inc&&f.seq)bySeq.set(r.a+'|'+f.inc+'|'+f.seq,r);else(q[r.a+'|'+r.b+'|'+r.type]??=[]).push(r)}
   const msgs=snd.filter(s=>nodes.includes(s.a)&&nodes.includes(s.b)).map(s=>{const f=s.e.f,r=f.inc&&f.seq?bySeq.get(s.a+'|'+f.inc+'|'+f.seq):(q[s.a+'|'+s.b+'|'+s.type]||[]).shift();return{a:s.a,b:s.b,type:s.type,cat:catMsg(s),se:s.e,re:r?r.e:null,fe:full.get(s.e.node+'|'+s.e.lc)||null}});
-  const snaps={},reports={};
-  for(const e of evs){const id=+e.f.snapshot;if(!id)continue;const s=snaps[id]??={id,saved:{},done:{},aborted:[],recorded:[],start:null};
+  const snaps={},reports={},cur={};
+  for(const e of evs){if(/^COMPUTE_(START|ADOPTED|RESTARTED)$/.test(e.msg)&&e.f.compute)cur[e.node]=e.f.compute;const id=+e.f.snapshot;if(!id)continue;const s=snaps[id]??={id,saved:{},done:{},aborted:[],recorded:[],start:null};
     if(e.msg==='STATE_SAVED'&&!s.saved[e.node])s.saved[e.node]=e;else if(e.msg==='SNAPSHOT_DONE')s.done[e.node]=e;else if(e.msg==='SNAPSHOT_ABORTED')s.aborted.push(e);
-    else if(e.msg==='RECORDED')s.recorded.push(e);else if(e.msg==='SNAPSHOT_START')s.start=e;else if(e.msg==='SNAPSHOT_REPORT')reports[id]=e.f}
+    else if(e.msg==='RECORDED')s.recorded.push(e);else if(e.msg==='SNAPSHOT_START'){s.start=e;s.compute=cur[e.node]}else if(e.msg==='SNAPSHOT_REPORT')reports[id]=e.f}
+  for(const[id,r]of Object.entries(reports))r.compute??=snaps[id]?.compute??'';
   for(const id of Object.keys(snaps))if(!Object.keys(snaps[id].saved).length&&!snaps[id].start)delete snaps[id];
   const life={};
   // Every time a node is out (failed, left, stopped) until it joins again: outs = [{down, why, up}].
   // end/why: the node is out at the end of the logs (its last out has no up).
   for(const n of nodes){const own=evs.filter(e=>e.node===n);life[n]={first:own[0],last:own.at(-1),end:null,why:'',count:own.length,outs:[]}}
+  // A NODE_DOWN is a failure unless the node that logged it is fenced before it joins again: then it was
+  // the one cut off (e.g. frozen), and its view was stale.
+  const stale=e=>{const own=evs.filter(x=>x.node===e.node&&x.i>e.i&&(x.msg==='FENCED'||x.msg==='JOINED'));return own[0]?.msg==='FENCED'};
   for(const e of evs){const t=e.f['node#2'],open=l=>l&&l.outs.length&&!l.outs.at(-1).up,out=(l,why)=>{if(l&&!open(l))l.outs.push({down:e,why,up:null})};
     if(/^(STOP|LEFT)$/.test(e.msg))out(life[e.node],e.msg==='LEFT'?'left':'stopped');
-    else if((e.msg==='NODE_DOWN'||e.msg==='NODE_LEFT')&&t)out(life[t],e.msg==='NODE_LEFT'?'left':'failed');
+    else if((e.msg==='NODE_DOWN'&&!stale(e)||e.msg==='NODE_LEFT')&&t)out(life[t],e.msg==='NODE_LEFT'?'left':'failed');
     else if(e.msg==='JOINED'&&open(life[e.node]))life[e.node].outs.at(-1).up=e}
   for(const l of Object.values(life)){const o=l.outs.at(-1);if(o&&!o.up){l.end=o.down;l.why=o.why}}
   // A node started alone elects itself before it joins: that is not the system's leader.
@@ -335,7 +339,7 @@ function build(files){
   const downSeen=new Set();
   for(const e of evs){const t=e.f['node#2'],add=(who,label,col,line,tip)=>flags.push({kind:'ev',e,label:name(who)+' '+label,col,line,tip});
     if(e.msg==='KILLED')add(e.node,'killed','--red',1,`${e.node} was killed: its messaging is cut, its API still runs`);
-    else if(e.msg==='NODE_DOWN'&&t&&!downSeen.has(t)){downSeen.add(t);add(t,'down','--red',1,`${t} declared dead by ${e.node}`)}
+    else if(e.msg==='NODE_DOWN'&&t&&!downSeen.has(t)&&!stale(e)){downSeen.add(t);add(t,'down','--red',1,`${t} declared dead by ${e.node}`)}
     else if(e.msg==='REVIVED')add(e.node,'revived','--mark',0,`${e.node} revived: new incarnation, joins through ${e.f.via??'?'}`);
     else if(e.msg==='LEAVE_START')add(e.node,'leaving','--gold',0,`${e.node} leaves: hands its boards over`);
     else if(e.msg==='LEFT')add(e.node,'left','--gold',1,`${e.node} left the system; its process ends`);
@@ -391,7 +395,7 @@ function focusSnap(){
   S.snap=id;S.sel={kind:'snap',id};S.autoSnap=true} // the cut shows, the other messages are not dimmed until a click
 function verdict(){
   if(!D.evs.length){$('verdict').textContent='No log lines found';$('sub').textContent='Open the files from the logs folder, or drop them on the page';return}
-  const reps=Object.values(D.reports).sort((a,b)=>a.snapshot-b.snapshot),last=reps.at(-1),tot=new Set(reps.map(r=>String(r.total)));
+  const all=Object.values(D.reports).sort((a,b)=>a.snapshot-b.snapshot),last=all.at(-1),reps=all.filter(r=>r.compute===last?.compute),tot=new Set(reps.map(r=>String(r.total))); // snapshots of the last computation
   let h;
   if(last&&last.terminated==='true')h=`Finished with ${last.solutions} solutions`+(reps.length>1?tot.size===1?`, and ${reps.length===2?'both':'all '+reps.length} snapshots agree on the total`:', but the snapshot totals differ':'');
   else if(last)h=`Still running: ${last.solutions} of ${last.total} solutions counted at snapshot #${last.snapshot}`+(tot.size>1?', and the totals differ':'');
@@ -485,9 +489,9 @@ function draw(){
     c.beginPath();c.arc(x1,ya,on?3:2,0,7);c.fill();
     // Long in Lamport time but quick in reality (the sender's clock stood still: a killed, revived or new process):
     // write the real delay on it, so it does not look like a message that waited.
-    const ho=(m.fe?.msg??m.se.msg)==='WORK_HANDED_OVER'?`hand-over ${m.fe?.f.boards??m.se.f.boards??'?'} boards`:'';
+    const hf=(m.fe??m.se).f,ho=(m.fe?.msg??m.se.msg)==='WORK_HANDED_OVER'?`hand-over ${hf.boards??'?'} boards`+(+hf.solutions>0?` + ${hf.solutions} solutions`:''):'';
     if(ho&&!dim){c.font=`500 11px ${F}`;const tw=c.measureText(ho).width,mx=(x1+x2)/2,my=(ya+y2)/2;c.globalAlpha=1;c.fillStyle=k.bg;c.fillRect(mx-tw/2-3,my-8,tw+6,14);c.fillStyle=cc[m.cat];c.textAlign='center';c.fillText(ho,mx,my+3)}
-    else if(S.mode==='lc'&&m.re&&m.se.t&&m.re.t&&x2-x1>90&&m.re.lc-m.se.lc>20&&m.re.t-m.se.t<1000&&!dim){const t=`${m.re.t-m.se.t} ms`;
+    else if(S.mode==='lc'&&m.re&&m.se.t&&m.re.t&&x2-x1>90&&m.re.lc-m.se.lc>20&&m.re.t-m.se.t<1000&&!dim){const t=m.re.t>m.se.t?`${m.re.t-m.se.t} ms`:'< 1 ms';
       c.font=`500 11px ${F}`;const tw=c.measureText(t).width,mx=(x1+x2)/2,my=(ya+y2)/2;c.globalAlpha=1;c.fillStyle=k.bg;c.fillRect(mx-tw/2-3,my-8,tw+6,14);c.fillStyle=on?k.ink:cc[m.cat];c.textAlign='center';c.fillText(t,mx,my+3)}
     c.globalAlpha=1;hits.push({kind:'msg',m,x1,y1:ya,x2,y2})}
   /* markers */
@@ -515,7 +519,7 @@ function draw(){
   layoutLanes()}
 function layoutLanes(){const g=geo,key=[g.L,g.H,g.G,S.focus,D.nodes.join()].join('|');if(key===laneKey)return;laneKey=key;const ld=D.leaders.at(-1)?.node,hh=Math.min(30,g.G);
   lanesEl.style.width=g.L+'px';
-  lanesEl.innerHTML=D.nodes.map(n=>{const l=D.life[n],st=l.why==='left'?'gone':l.why?'dead':'';
+  lanesEl.innerHTML=D.nodes.map(n=>{const l=D.life[n],st=l.why==='failed'?'dead':l.why?'gone':'';
     return`<button type="button" class="lb" data-n="${esc(n)}" aria-pressed="${S.focus===n}" style="top:${(g.Y[n]-hh/2).toFixed(1)}px;height:${hh}px" title="${esc(n)}${l.why?', '+l.why:''}${n===ld?', leader':''}. Click to follow this node."><i class="st ${st}"></i><span>${esc(nm(n))}</span>${n===ld&&g.L>100?'<em>leader</em>':''}</button>`}).join('')}
 lanesEl.addEventListener('click',e=>{const b=e.target.closest('.lb');if(b)focusNode(b.dataset.n)});
 function focusNode(n){S.focus=S.focus===n?'':n;draw();renderCon();renderNodes()}
@@ -555,7 +559,7 @@ function overview(){const W=ov.clientWidth,H=ov.clientHeight,dpr=devicePixelRati
   const d=dom(),x=v=>(v-d.a)/(d.b-d.a)*W,bins=new Array(Math.max(20,Math.floor(W/3))).fill(0);for(const e of D.evs){const i=Math.floor((X(e)-d.a)/(d.b-d.a)*bins.length);if(i>=0&&i<bins.length)bins[i]++}
   const mx=Math.max(...bins,1),bw=W/bins.length;c.fillStyle=C('--lane');bins.forEach((v,i)=>{if(!v)return;const h=Math.sqrt(v/mx)*(H-14);c.fillRect(i*bw,H-3-h,Math.max(1,bw-1),h)});
   c.fillStyle=C('--mark');for(const s of Object.values(D.snaps)){const v=snapT(s.id);if(v!=null)c.fillRect(x(v)-1,2,2.5,9)}
-  c.fillStyle=C('--red');for(const l of Object.values(D.life))for(const o of l.outs)if(o.why!=='left')c.fillRect(x(X(o.down))-1,2,2.5,9);
+  c.fillStyle=C('--red');for(const l of Object.values(D.life))for(const o of l.outs)if(o.why==='failed')c.fillRect(x(X(o.down))-1,2,2.5,9);
   const x1=x(S.view.a),x2=x(S.view.b),ink=C('--ink');c.fillStyle=ink;c.globalAlpha=.07;c.fillRect(x1,0,x2-x1,H);c.globalAlpha=1;c.strokeStyle=ink;c.lineWidth=1.5;c.strokeRect(x1+.75,.75,Math.max(3,x2-x1-1.5),H-1.5)}
 const ovv=ev=>{const r=ov.getBoundingClientRect(),d=dom();return d.a+(ev.clientX-r.left)/r.width*(d.b-d.a)};
 ov.addEventListener('pointerdown',ev=>{if(!D)return;ov.setPointerCapture(ev.pointerId);const v=ovv(ev),w=S.view.b-S.view.a;if(v<S.view.a||v>S.view.b)setView(v-w/2,v+w/2);ovDrag={v:ovv(ev),a:S.view.a}});
@@ -569,18 +573,18 @@ function stateOf(id){const q=D.snaps[id],r=D.reports[id];return r?(r.terminated=
 const stIcon=c=>c==='ok'?'<svg width="12" height="12" aria-hidden="true"><path d="M1.5 6.5l3 3 6-7" stroke="currentColor" stroke-width="1.8" fill="none"/></svg>':c==='bad'?'<svg width="12" height="12" aria-hidden="true"><path d="M2 2l8 8m0-8-8 8" stroke="currentColor" stroke-width="1.8"/></svg>':'<svg width="12" height="12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="1.8"/></svg>';
 function inspector(){const el=$('insp'),s=S.sel;$('clr').hidden=!s&&!S.snap;
   if(!D){el.innerHTML='';return}
-  if(!s){$('dTitle').textContent='Run';const L=Object.values(D.life),down=L.filter(l=>l.why&&l.why!=='left').length,left=L.filter(l=>l.why==='left').length,lost=D.msgs.filter(m=>!m.re).length;
-    el.innerHTML=kv([['Nodes',`${D.nodes.length}, ${D.nodes.length-down-left} alive at the end`],['Log lines',D.evs.length.toLocaleString('en')+(D.dbg?'':', no debug lines')],['Files',D.files],['Lamport span',D.maxLc.toLocaleString('en')],['Wall time',D.t1>D.t0?((D.t1-D.t0)/1000).toFixed(1)+' s':'–'],['Messages',`${D.msgs.length.toLocaleString('en')}`+(lost?`, ${lost} never received`:'')],['Snapshots',Object.keys(D.snaps).length],['Failures',down],...(left?[['Left',left]]:[]),['Leader changes',D.leaders.length],['Rollbacks',D.rollbacks.length]])+
+  if(!s){$('dTitle').textContent='Run';const L=Object.values(D.life),outs=w=>L.reduce((a,l)=>a+l.outs.filter(o=>o.why===w).length,0),down=outs('failed'),left=outs('left'),alive=L.filter(l=>!l.why).length,lost=D.msgs.filter(m=>!m.re).length;
+    el.innerHTML=kv([['Nodes',`${D.nodes.length}, ${alive} alive at the end`],['Log lines',D.evs.length.toLocaleString('en')+(D.dbg?'':', no debug lines')],['Files',D.files],['Lamport span',D.maxLc.toLocaleString('en')],['Wall time',D.t1>D.t0?((D.t1-D.t0)/1000).toFixed(1)+' s':'–'],['Messages',`${D.msgs.length.toLocaleString('en')}`+(lost?`, ${lost} never received`:'')],['Snapshots',Object.keys(D.snaps).length],['Failures',down],...(left?[['Left',left]]:[]),['Leader changes',D.leaders.length],['Rollbacks',D.rollbacks.length]])+
       `<p class="note">Click an arrow, a marker or a flag to inspect it. Click a node name to follow one node. Press <kbd>?</kbd> for shortcuts.</p>`;return}
   if(s.kind==='msg'){const m=s.m,cs=Object.values(D.snaps).find(q=>inflight(q).includes(m));$('dTitle').textContent=mtype(m);
-    el.innerHTML=`<div class="ih">${swatch(m.cat)}<span>${esc(nm(m.a))} to ${esc(nm(m.b))}</span></div>`+kv([['From',esc(m.a)],['To',esc(m.b)],['Sent','lc '+m.se.lc+', '+wall(m.se.t)],['Received',m.re?'lc '+m.re.lc+', '+wall(m.re.t):'never received'],['Delay',m.re?`${m.re.lc-m.se.lc} lc`+(m.se.t&&m.re.t?`, ${m.re.t-m.se.t} ms`:''):'–'],...(m.type==='TASK'?[['Boards',esc(m.fe?.f.count??m.fe?.f.boards??m.se.f.count??m.se.f.boards??(m.cat==='wreq'?0:'?'))]]:m.se.f.count?[['Boards',esc(m.se.f.count)]]:[]),...(cs?[['Snapshot',`In flight across the cut of #${cs.id}, so it belongs to the state of channel ${esc(nm(m.a))} to ${esc(nm(m.b))}`]]:[])])+`<div class="raw">${esc(m.se.raw)}${m.re?'\n'+esc(m.re.raw):''}</div>`;return}
+    el.innerHTML=`<div class="ih">${swatch(m.cat)}<span>${esc(nm(m.a))} to ${esc(nm(m.b))}</span></div>`+kv([['From',esc(m.a)],['To',esc(m.b)],['Sent','lc '+m.se.lc+', '+wall(m.se.t)],['Received',m.re?'lc '+m.re.lc+', '+wall(m.re.t):'never received'],['Delay',m.re?`${m.re.lc-m.se.lc} lc`+(m.se.t&&m.re.t?(m.re.t>m.se.t?`, ${m.re.t-m.se.t} ms`:`, under 1 ms (the machines' clocks differ by ${m.se.t-m.re.t} ms)`):''):'–'],...(m.type==='TASK'?[['Boards',esc(m.fe?.f.count??m.fe?.f.boards??m.se.f.count??m.se.f.boards??(m.cat==='wreq'?0:'?'))]]:m.se.f.count?[['Boards',esc(m.se.f.count)]]:[]),...(cs?[['Snapshot',`In flight across the cut of #${cs.id}, so it belongs to the state of channel ${esc(nm(m.a))} to ${esc(nm(m.b))}`]]:[])])+`<div class="raw">${esc(m.se.raw)}${m.re?'\n'+esc(m.re.raw):''}</div>`;return}
   if(s.kind==='ev'){const e=s.e;$('dTitle').textContent=e.msg;
     el.innerHTML=kv([['Node',esc(e.node)],['Level',esc(e.lvl||'–')],['Lamport time',e.lc],['Wall clock',wall(e.t)],...Object.entries(e.f).filter(([k])=>!['time','level','msg','node','lc'].includes(k)).map(([k,v])=>[k.replace(/#2/g,''),esc(Array.isArray(v)?v.join(', '):v)])])+`<div class="raw">${esc(e.raw)}</div><div class="acts"><button class="btn sm" id="inLog">Show in events</button></div>`;
     $('inLog').addEventListener('click',()=>showInLog(e));return}
   const q=D.snaps[s.id],r=D.reports[s.id],fl=inflight(q),[sc,sl]=stateOf(s.id),sv=Object.values(q.saved).map(e=>e.lc),dn=Object.values(q.done).map(e=>e.lc);
   const flT=fl.filter(m=>m.type==='TASK').length,recT=q.recorded.filter(e=>e.f.type==='TASK').length;
   $('dTitle').textContent=`Snapshot #${s.id}`;
-  el.innerHTML=kv([['State',`<span class="state ${sc}">${stIcon(sc)}${sl}</span>`],['Initiator',q.start?esc(q.start.node):'–'],['Saved states',`${sv.length} of ${D.nodes.length} nodes`],['Duration',sv.length&&dn.length?`lc ${Math.min(...sv)} to ${Math.max(...dn)}`:'–'],
+  el.innerHTML=kv([['State',`<span class="state ${sc}">${stIcon(sc)}${sl}</span>`],['Initiator',q.start?esc(q.start.node):'–'],['Saved states',`${sv.length} of ${r?.nodes??D.nodes.length} nodes`],['Duration',sv.length&&dn.length?`lc ${Math.min(...sv)} to ${Math.max(...dn)}`:'–'],
     ['Crossing the cut',`${flT} TASK message${flT===1?'':'s'} in the logs`],['Recorded',D.dbg?`${recT} TASK message${recT===1?'':'s'} by the nodes, `+(recT===flT?'<span class="ok">matches the logs</span>':'<span class="bad">differs from the logs</span>'):'not logged without -v'],
     ...(r?[['Solutions',`${esc(r.solutions)} found, ${esc(r.remaining)} boards left`],['Boards in channels',esc(r.inChannels??'–')],['Total',esc(r.total)],['Epoch',esc(r.epoch??'0')]]:[]),...(q.aborted.length?[['Aborted',`<span class="bad">${esc(q.aborted.map(e=>nm(e.node)+(e.f.reason?' ('+e.f.reason+')':'')).join(', '))}</span>`]]:[])])+
     `<table class="mini"><thead><tr><th>Node</th><th class="n">Saved at</th><th class="n">Pending</th><th class="n">Done at</th></tr></thead><tbody>${D.nodes.map(n=>{const a=q.saved[n],b=q.done[n];return`<tr><td>${esc(nm(n))}</td><td class="n">${a?a.lc:'–'}</td><td class="n">${a?esc(a.f.pending??'–'):'–'}</td><td class="n">${b?b.lc:'–'}</td></tr>`}).join('')}</tbody></table>`}
@@ -621,14 +625,14 @@ $('pCon').addEventListener('click',ev=>{const r=ev.target.closest('.row');if(r)s
 let qt=0;$('q').addEventListener('input',()=>{clearTimeout(qt);qt=setTimeout(renderCon,120)});
 for(const id of['inRange','showDbg'])$(id).addEventListener('change',renderCon);
 function renderSnaps(){if(!D)return;const ids=Object.keys(D.snaps).map(Number).sort((a,b)=>a-b);$('nSnap').textContent=ids.length;
-  const tots=new Set(Object.values(D.reports).map(r=>String(r.total)));
+  const groups={};for(const r of Object.values(D.reports))(groups[r.compute]??=new Set()).add(String(r.total));const tots=new Set(Object.values(D.reports).map(r=>r.total)),bad=Object.values(groups).some(g=>g.size>1);
   $('pSnap').innerHTML=ids.length?`<table class="tbl"><thead><tr><th>Snapshot</th><th>State</th><th>Initiator</th><th class="n">Saved</th><th>Solutions</th><th class="n">Boards left</th><th class="n" title="Boards recorded in channel states">In channels</th><th class="n">Total</th><th class="n">Epoch</th></tr></thead><tbody>${ids.map(id=>{const q=D.snaps[id],r=D.reports[id],[sc,sl]=stateOf(id),t=+(r?.total)||0,so=+(r?.solutions)||0;
-    return`<tr data-s="${id}" tabindex="0" aria-current="${S.snap===id}"><td>#${id}</td><td><span class="state ${sc}">${stIcon(sc)}${sl}</span></td><td>${q.start?esc(nm(q.start.node)):'–'}</td><td class="n">${Object.keys(q.saved).length} of ${D.nodes.length}</td><td>${r?`<span class="bar"><i style="width:${t?Math.min(100,so/t*100):0}%"></i></span>${so} of ${t}`:'–'}</td><td class="n">${r?esc(r.remaining):'–'}</td><td class="n">${r?esc(r.inChannels??'–'):'–'}</td><td class="n">${r?esc(r.total):'–'}</td><td class="n">${r?esc(r.epoch??'0'):'–'}</td></tr>`}).join('')}</tbody></table>`+
-    `<p class="pfoot">${!tots.size?'No SNAPSHOT_REPORT lines. Add collector.log to the files you open to check the totals.':tots.size===1?'Every report gives the same total, so no board was lost or counted twice.':'<span class="bad">The totals differ between reports: a board was lost or counted twice.</span>'}</p>`:'<p class="pfoot">No snapshot in these logs. Take one with POST /snapshot on any node.</p>'}
+    return`<tr data-s="${id}" tabindex="0" aria-current="${S.snap===id}"><td>#${id}</td><td><span class="state ${sc}">${stIcon(sc)}${sl}</span></td><td>${q.start?esc(nm(q.start.node)):'–'}</td><td class="n">${Object.keys(q.saved).length} of ${r?.nodes??D.nodes.length}</td><td>${r?`<span class="bar"><i style="width:${t?Math.min(100,so/t*100):0}%"></i></span>${so} of ${t}`:'–'}</td><td class="n">${r?esc(r.remaining):'–'}</td><td class="n">${r?esc(r.inChannels??'–'):'–'}</td><td class="n">${r?esc(r.total):'–'}</td><td class="n">${r?esc(r.epoch??'0'):'–'}</td></tr>`}).join('')}</tbody></table>`+
+    `<p class="pfoot">${!tots.size?'No SNAPSHOT_REPORT lines. Add collector.log to the files you open to check the totals.':!bad?'Within each computation every report gives the same total, so no board was lost or counted twice.':'<span class="bad">Reports of one computation give different totals: a board was lost or counted twice.</span>'}</p>`:'<p class="pfoot">No snapshot in these logs. Take one with POST /snapshot on any node.</p>'}
 function rowAct(pane,sel,fn){$(pane).addEventListener('click',e=>{const r=e.target.closest(sel);if(r)fn(r)});$(pane).addEventListener('keydown',e=>{const r=e.target.closest(sel);if(r&&(e.key==='Enter'||e.key===' ')){e.preventDefault();fn(r)}})}
 rowAct('pSnap','tr[data-s]',r=>{const id=+r.dataset.s;S.snap===id?clearSel():selectSnap(id)});
 function renderNodes(){if(!D)return;const ld=D.leaders.at(-1)?.node;$('nNode').textContent=D.nodes.length;
-  $('pNode').innerHTML=`<table class="tbl"><thead><tr><th>Node</th><th>Status</th><th>Role</th><th class="n">Lines</th><th class="n">First lc</th><th class="n">Last lc</th></tr></thead><tbody>${D.nodes.map(n=>{const l=D.life[n],back=l.outs.filter(o=>o.up).length,st=l.why==='left'?['','Left at '+at(X(l.end))]:l.why?['bad',(l.why==='stopped'?'Stopped':'Failed')+' at '+at(X(l.end))]:['ok','Alive'+(back?`, back ${back===1?'once':back+' times'} after ${l.outs.filter(o=>o.up).map(o=>o.why).join(', ')}`:'')];
+  $('pNode').innerHTML=`<table class="tbl"><thead><tr><th>Node</th><th>Status</th><th>Role</th><th class="n">Lines</th><th class="n">First lc</th><th class="n">Last lc</th></tr></thead><tbody>${D.nodes.map(n=>{const l=D.life[n],back=l.outs.filter(o=>o.up).length,st=l.why==='left'?['','Left at '+at(X(l.end))]:l.why?[l.why==='stopped'?'':'bad',(l.why==='stopped'?'Stopped':'Failed')+' at '+at(X(l.end))]:['ok','Alive'+(back?`, back ${back===1?'once':back+' times'} after ${l.outs.filter(o=>o.up).map(o=>o.why).join(', ')}`:'')];
     return`<tr data-n="${esc(n)}" tabindex="0" aria-current="${S.focus===n}"><td>${esc(n)}</td><td><span class="state ${st[0]}">${stIcon(st[0])}${st[1]}</span></td><td>${n===ld?'Leader':'Member'}</td><td class="n">${l.count.toLocaleString('en')}</td><td class="n">${l.first?.lc??'–'}</td><td class="n">${l.last?.lc??'–'}</td></tr>`}).join('')}</tbody></table><p class="pfoot">Click a node to follow it in the diagram and in the events.</p>`}
 rowAct('pNode','tr[data-n]',r=>focusNode(r.dataset.n));
 
