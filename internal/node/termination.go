@@ -128,6 +128,13 @@ func (n *Node) checkTermination() {
 	}
 	n.setTerminated(true, total, "TERMINATION_DETECTED",
 		"snapshot", n.lastComplete.id, "epoch", n.epoch)
+	// Tell every member now, not with its next HEARTBEAT_ACK (up to a
+	// heartbeat interval later): meanwhile idle nodes kept asking for work.
+	for _, id := range n.memberList() {
+		if id != n.ID {
+			n.send(id, n.heartbeatAck())
+		}
+	}
 }
 
 // onTerminationAck applies the leader's termination flag from a

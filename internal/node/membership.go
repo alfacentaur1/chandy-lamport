@@ -233,7 +233,13 @@ func (n *Node) onHeartbeat(m transport.Msg) {
 	}
 	n.mem.graph[m.From] = nbs
 
-	n.send(m.From, transport.Msg{
+	n.send(m.From, n.heartbeatAck())
+}
+
+// heartbeatAck is the leader's answer to a HEARTBEAT: members, order,
+// dead nodes, graph, and whether the computation has ended.
+func (n *Node) heartbeatAck() transport.Msg {
+	return transport.Msg{
 		Type:    transport.TypeHeartbeatAck,
 		Members: n.memberList(),
 		Order:   slices.Clone(n.mem.order),
@@ -242,7 +248,7 @@ func (n *Node) onHeartbeat(m transport.Msg) {
 
 		Terminated: n.term.terminated, // about our computation, which send adds
 		Solutions:  n.term.total,
-	})
+	}
 }
 
 // onHeartbeatAck takes the members, the graph and the leader from the

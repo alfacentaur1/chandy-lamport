@@ -279,3 +279,31 @@ func TestReviveViaDeadLeader(t *testing.T) {
 		t.Errorf("revived c only ever sends JOIN to the dead leader %s", via)
 	}
 }
+
+// The leader tells every member at once that the computation has ended,
+// not only with their next HEARTBEAT_ACK (until then idle nodes kept
+// asking for work).
+func TestTerminationPushedToMembers(t *testing.T) {
+	tr := &queueTransport{q: map[string][]transport.Msg{}}
+	nodes := triangle(tr, "a")
+	a := nodes["a"]
+	a.mem.leader = "a"
+	c := transport.Compute{Clock: 1, Node: "a", N: 6}
+	a.compute, a.computeN = c, 6
+	a.lastComplete = completeSnapshot{id: 3, parts: map[string]transport.SnapshotResult{
+		"a": {Node: "a", N: 6, Solutions: 2}, "b": {Node: "b", N: 6, Solutions: 1}, "c": {Node: "c", N: 6, Solutions: 1},
+	}}
+	a.checkTermination()
+	if !a.term.terminated || a.term.total != 4 {
+		t.Fatalf("leader: terminated %v total %d, want true 4", a.term.terminated, a.term.total)
+	}
+	for _, id := range []string{"b", "c"} {
+		ok := false
+		for _, m := range tr.q[id] {
+			ok = ok || m.Type == transport.TypeHeartbeatAck && m.Terminated && m.Solutions == 4
+		}
+		if !ok {
+			t.Errorf("%s got no HEARTBEAT_ACK with the end of the computation", id)
+		}
+	}
+}

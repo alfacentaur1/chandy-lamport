@@ -492,7 +492,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 - Every HEARTBEAT carries the sender's `Pending` and `Processed` counters and its computation.
 - The leader keeps the last two reports per member. When every member reported Pending 0 with unchanged Processed twice in a row, the leader is idle itself, no snapshot is running and at least `terminationCheckBeats (2) × heartbeat` = 2 s passed since the last one, it starts a snapshot (`SNAPSHOT_START … auto=true`).
 - When that snapshot becomes the last complete one and has no boards at the nodes or in the channels, the leader logs `TERMINATION_DETECTED` (lc, snapshot, epoch, solutions). A new leader checks its last complete snapshot right after the election.
-- From then on every HEARTBEAT_ACK carries `Terminated`, the total and the computation; the other nodes log `COMPUTATION_TERMINATED`. A terminated node sends no WORK_REQUEST. `/status` shows `terminated` and `totalSolutions`.
+- The leader sends a HEARTBEAT_ACK to every member at once, and from then on every HEARTBEAT_ACK carries `Terminated`, the total and the computation; the other nodes log `COMPUTATION_TERMINATED`. A terminated node sends no WORK_REQUEST. `/status` shows `terminated` and `totalSolutions`.
 - A new computation (a newer `compute` in any message, `/compute` on this node) logs `COMPUTATION_RESUMED`: the node resets its counters and forgets the snapshots of the ended computation, so a failure never rolls back into it.
 
 **Limitations**
