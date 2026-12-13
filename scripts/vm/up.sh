@@ -180,8 +180,14 @@ changed=""
 for i in 0 1 2; do
   [ "$(on "${IPS[$i]}" 'cat chandy-lamport/.broker-config 2>/dev/null')" = "$SUM" ] || changed=1
 done
+# A cluster split into partitions (e.g. the Mac slept and the VMs stood
+# still longer than net_ticktime) does not heal by itself: restart all.
+for i in 0 1 2; do
+  on "${IPS[$i]}" 'cd chandy-lamport && docker compose -f deploy/rabbitmq/compose-node.yml --env-file .env exec -T rabbit rabbitmq-diagnostics -q cluster_status --formatter json 2>/dev/null' |
+    grep -q '"partitions":{"' && { changed=1; info "RabbitMQ cluster split into partitions: restarting all three brokers"; break; }
+done
 if [ -n "$changed" ]; then
-  info "broker config changed: restarting all three brokers"
+  info "restarting all three brokers together"
   for i in 0 1 2; do
     on "${IPS[$i]}" 'cd chandy-lamport && docker compose -f deploy/rabbitmq/compose-node.yml --env-file .env stop' >/dev/null 2>&1 || true
   done
