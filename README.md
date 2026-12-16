@@ -9,6 +9,8 @@ be delayed, and every log line carries a Lamport timestamp.
 
 The short report for the submission: [`REPORT.md`](REPORT.md).
 
+Repository: https://gitlab.fel.cvut.cz/B261_B2M32DSVA/kopecfi3 (tag `1.0`).
+
 ## Requirements
 
 - Go 1.27 or newer. The libraries are in `vendor/`, so building needs no internet access.
