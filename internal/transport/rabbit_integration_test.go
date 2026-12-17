@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -131,6 +130,30 @@ func expectClocks(t *testing.T, in <-chan Msg, want []int) {
 			}
 		case <-time.After(10 * time.Second):
 			t.Fatalf("timeout waiting for message %d", w)
+		}
+	}
+}
+
+// expectClocksAfterBreak is expectClocks after a broken connection: a
+// message handed over just before the break may come again (its ack was
+// lost), so copies of messages up to lastSeen are skipped. The node
+// drops such copies by Seq (TestRabbitDuplicateHandledOnce).
+func expectClocksAfterBreak(t *testing.T, in <-chan Msg, lastSeen int, want []int) {
+	t.Helper()
+	for _, w := range want {
+		for {
+			select {
+			case m := <-in:
+				if m.Clock <= lastSeen {
+					continue // a copy of a message received before the break
+				}
+				if m.Clock != w {
+					t.Fatalf("got message %d, want %d", m.Clock, w)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("timeout waiting for message %d", w)
+			}
+			break
 		}
 	}
 }
@@ -317,7 +340,7 @@ func TestRabbitReconnectBufferFlush(t *testing.T) {
 	for i := 5; i < 30; i++ {
 		want = append(want, i)
 	}
-	expectClocks(t, in, want) // flushed after the reconnect, in order
+	expectClocksAfterBreak(t, in, 4, want) // flushed after the reconnect, in order
 	r.mu.Lock()
 	after, pending := r.next, len(r.pending)
 	r.mu.Unlock()
@@ -331,9 +354,9 @@ func TestRabbitReconnectBufferFlush(t *testing.T) {
 
 // Messages delivered to the consumer but not acknowledged when the
 // connection breaks come again after the reconnect, none lost, in
-// order, with the same Inc and Seq. (A message whose ack was lost comes
-// twice; the node drops the copy: TestRabbitDuplicateHandledOnce in
-// internal/node.)
+// order, with the same Inc and Seq. (A message handed over just as the
+// connection broke comes twice; the node drops the copy:
+// TestRabbitDuplicateHandledOnce in internal/node.)
 func TestRabbitRedeliveryAfterBreak(t *testing.T) {
 	cfg := rabbitConfig(t)
 	ids := testIDs(t, cfg, 2)
@@ -352,20 +375,24 @@ func TestRabbitRedeliveryAfterBreak(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	breakConnection(r)
 
+	// In order and none lost: every Seq is at most one more than the
+	// highest so far (a smaller one is a copy).
 	var seqs []uint64
-	for len(seqs) < 3 {
+	var top uint64
+	for top < 3 {
 		select {
 		case m := <-in:
 			if m.Inc != 1 {
 				t.Fatalf("message %+v lost its Inc", m)
 			}
 			seqs = append(seqs, m.Seq)
+			if m.Seq > top+1 {
+				t.Fatalf("after the reconnect got Seq %v: one skipped", seqs)
+			}
+			top = max(top, m.Seq)
 		case <-time.After(10 * time.Second):
-			t.Fatalf("got %v, want 3 messages", seqs)
+			t.Fatalf("got Seq %v, want 1, 2, 3", seqs)
 		}
-	}
-	if !slices.Equal(seqs, []uint64{1, 2, 3}) {
-		t.Errorf("after the reconnect got Seq %v, want [1 2 3]", seqs)
 	}
 	expectNothing(t, in)
 }

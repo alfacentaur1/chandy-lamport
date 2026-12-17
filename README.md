@@ -172,6 +172,7 @@ scripts/demo.sh all        # all of them from a fresh system, with a table at th
 | 17 | logs in Lamport order, check of lc(RECV) > lc(SEND) |
 | 18 | a whole VM powered off (VMs only; `DOWN_VM=vm2` takes two nodes and the successor) |
 | 19 | different send/recv/jitter delays on every node: limits, snapshots, no false failure |
+| 20 | two brokers down (`BROKERS=3`: all three) for 20 s: the nodes wait without false failures and go on, still 92 |
 | 99 | reset to a healthy system (`--hard`: start anew) |
 
 ### Unit tests

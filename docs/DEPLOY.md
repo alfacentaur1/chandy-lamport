@@ -541,7 +541,10 @@ go run ./cmd/lclog ~/chandy-logs/*.log | less
   `SSH_USER` must be the VM user.
 - **Two machines down**: the last broker has no majority and stops
   (`pause_minority`), so the nodes cannot send. This is the limit of three
-  brokers; the nodes go on when a second broker is back.
+  brokers; the nodes go on when a second broker is back. With only the
+  brokers down (two or all three), the nodes wait without declaring each
+  other dead and finish the computation afterwards (`scripts/demo.sh 20`,
+  `BROKERS=3`).
 
 ## 13. Alternative: Mac + two VMs
 

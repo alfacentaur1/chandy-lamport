@@ -74,7 +74,13 @@ const (
 	rabbitPublishWait = 5 * time.Second // for the broker's publisher confirm
 	rabbitBackoffMin  = 250 * time.Millisecond
 	rabbitBackoffMax  = 5 * time.Second
+	rabbitRetryEvery  = time.Second // retry of the outgoing buffer and the consumer while connected
 )
+
+// errUnconfirmed: the broker did not confirm a publish (a quorum queue
+// without a ready leader, e.g. just after the brokers came back). The
+// message is kept in the outgoing buffer and published again.
+var errUnconfirmed = errors.New("not confirmed")
 
 // Rabbit implements Transport using RabbitMQ.
 //
@@ -96,7 +102,9 @@ const (
 // consuming. Meanwhile Send keeps the messages in an outgoing buffer
 // and publishes them in order after the reconnect, Purge fails with
 // ErrDisconnected, Connected is false, and the channel returned by
-// Consume stays open.
+// Consume stays open. A message the broker does not confirm stays in
+// the buffer too; while connected, the buffer and a consumer that could
+// not start are retried every second.
 type Rabbit struct {
 	cfg RabbitConfig
 	log *slog.Logger
@@ -208,13 +216,15 @@ func (r *Rabbit) connect() (chan *amqp.Error, error) {
 		}
 		r.conn, r.pubCh, r.next = conn, pubCh, idx
 		r.declared = make(map[string]bool)
-		r.connected.Store(true)
+		// Connected only after the buffer and the consumer: the node
+		// restarts its failure timeouts when it sees the transport up.
 		r.flush()
 		if r.consuming {
 			if err := r.startConsumer(); err != nil {
-				r.logEvent(slog.LevelError, "RabbitMQ consume failed", "err", err)
+				r.logEvent(slog.LevelWarn, "RabbitMQ consume failed", "err", err)
 			}
 		}
+		r.connected.Store(true)
 		r.logEvent(slog.LevelInfo, "RABBITMQ_CONNECTED", "broker", idx+1, "of", len(r.cfg.URLs))
 		r.mu.Unlock()
 		return closed, nil
@@ -222,15 +232,24 @@ func (r *Rabbit) connect() (chan *amqp.Error, error) {
 	return nil, fmt.Errorf("connect to RabbitMQ: %w", errors.Join(errs...))
 }
 
-// supervise waits for the loss of the connection and reconnects, until Close.
+// supervise waits for the loss of the connection and reconnects, until
+// Close. While connected it retries the outgoing buffer and the consumer.
 func (r *Rabbit) supervise(closed chan *amqp.Error) {
 	defer r.wg.Done()
+	tick := time.NewTicker(rabbitRetryEvery)
+	defer tick.Stop()
 	for {
-		select {
-		case err := <-closed:
-			r.disconnected(err)
-		case <-r.done:
-			return
+	connected:
+		for {
+			select {
+			case err := <-closed:
+				r.disconnected(err)
+				break connected
+			case <-tick.C:
+				r.retry()
+			case <-r.done:
+				return
+			}
 		}
 
 		backoff := rabbitBackoffMin
@@ -252,6 +271,22 @@ func (r *Rabbit) supervise(closed chan *amqp.Error) {
 			r.logEvent(slog.LevelWarn, "RabbitMQ reconnect failed", "err", err, "retryIn", backoff)
 			r.mu.Unlock()
 			backoff = min(2*backoff, rabbitBackoffMax)
+		}
+	}
+}
+
+// retry publishes the outgoing buffer and starts the consumer if an
+// earlier attempt failed while the connection stayed up.
+func (r *Rabbit) retry() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.conn == nil || r.conn.IsClosed() {
+		return
+	}
+	r.flush()
+	if r.consuming && r.sub == nil {
+		if err := r.startConsumer(); err != nil {
+			r.logEvent(slog.LevelWarn, "RabbitMQ consume failed", "err", err)
 		}
 	}
 }
@@ -325,9 +360,10 @@ const maxOutgoing = 10_000
 // for the broker's confirm. The queue is declared first, so a message
 // sent before the receiver starts is not lost.
 //
-// While the connection is down, or when it breaks during the publish,
-// the message goes to the outgoing buffer and Send returns nil: the
-// buffer is published in order after the reconnect. A message whose
+// While the connection is down, when it breaks during the publish, or
+// when the broker does not confirm the message, it goes to the outgoing
+// buffer and Send returns nil: the buffer is published in order after
+// the reconnect or by the retry. A message whose
 // confirm was lost may so arrive twice; the receiver drops the
 // duplicate (Msg.Seq).
 func (r *Rabbit) Send(to string, m Msg) error {
@@ -347,8 +383,8 @@ func (r *Rabbit) Send(to string, m Msg) error {
 		return nil
 	}
 	if err := r.publish(msg); err != nil {
-		if r.conn.IsClosed() {
-			r.buffer(msg) // the connection broke; the supervisor reconnects
+		if r.conn.IsClosed() || errors.Is(err, errUnconfirmed) {
+			r.buffer(msg) // the supervisor reconnects or retries
 			return nil
 		}
 		return err
@@ -406,10 +442,10 @@ func (r *Rabbit) publish(msg outgoing) error {
 	}
 	ok, err := conf.WaitContext(ctx)
 	if err != nil {
-		return fmt.Errorf("publish to %s: no confirm: %w", msg.to, err)
+		return fmt.Errorf("publish to %s: %w: %w", msg.to, errUnconfirmed, err)
 	}
 	if !ok {
-		return fmt.Errorf("publish to %s: rejected by the broker", msg.to)
+		return fmt.Errorf("publish to %s: rejected by the broker: %w", msg.to, errUnconfirmed)
 	}
 	return nil
 }

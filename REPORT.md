@@ -43,7 +43,7 @@ Invariant: solutions in the snapshot + solutions of the remaining boards (also t
 - **Kill / revive:** `/kill` cuts the node off from messages while its REST keeps running. `/revive` creates a new incarnation, purges the queue, and the node joins again through the leader.
 - **Join / leave:** on a join the leader gives the new node the two neighbors with the fewest edges. On a leave the node hands its work to a neighbor, and no rollback is needed.
 - **Fencing:** a node that was only frozen or cut off, and was declared dead meanwhile, gets FENCED when it comes back. It drops its old state and joins again, so there are never two leaders and no work is counted twice.
-- **A broker or a whole VM fails:** the quorum queues keep working while two of the three brokers run, and the nodes reconnect to another broker.
+- **A broker or a whole VM fails:** the quorum queues keep working while two of the three brokers run, and the nodes reconnect to another broker. With two or all three brokers down, no messages flow: the nodes notice the lost connection, suspend failure detection and elections, keep outgoing messages in a buffer and go on when the brokers are back. Nobody is declared dead and the result stays correct (tested with an outage of 20–40 s; messages wait in the queues for at most 10 minutes).
 
 ## Delays and logs
 
