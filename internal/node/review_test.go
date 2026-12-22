@@ -167,7 +167,7 @@ func TestJoinRepeatedSameIncarnation(t *testing.T) {
 func TestNodeDownAfterNewIncarnation(t *testing.T) {
 	n := ringNode(t, "B", []string{"A", "B", "C", "D"})
 	n.mem.leader = "A"
-	n.handle(transport.Msg{Type: transport.TypeHeartbeatAck, From: "A", Inc: 1, Seq: 1, Members: []string{"A", "B", "C", "D"}, Graph: n.mem.graph})
+	n.handle(transport.Msg{Type: transport.TypeHeartbeatAck, From: "A", Inc: 1, Seq: 1, Members: []string{"A", "B", "C", "D"}})
 	n.handle(transport.Msg{Type: transport.TypeOK, From: "C", Inc: 100, Seq: 5})
 	n.handle(transport.Msg{Type: transport.TypeJoin, From: "C", Node: "B", Inc: 200, Seq: 1})
 	n.handle(transport.Msg{Type: transport.TypeNodeDown, From: "A", Inc: 1, Seq: 2, Node: "C", DeadInc: 100})

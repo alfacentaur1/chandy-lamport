@@ -18,10 +18,12 @@ type membership struct {
 	lastSeen map[string]time.Time // leader only: last HEARTBEAT arrived per node
 	lastAck  time.Time            // non-leader: last HEARTBEAT_ACK from leader
 
-	// graph is this node's copy of the graph of live nodes. The leader
-	// builds it from heartbeats and sends it in every HEARTBEAT_ACK.
-	// After a failure every node repairs its copy the same way (repair.go).
-	graph map[string][]string
+	// Leader only (repair.go). Other nodes know just their own neighbors
+	// (Node.Neighbors); graph holds only their own entry.
+	graph  map[string][]string        // live node -> its neighbors, from heartbeats and the leader's own changes
+	heard  map[string]bool            // members heard from since this node became the leader
+	lostBy map[string]map[string]bool // dead node -> live nodes that lost it as a neighbor, not repaired yet
+	hubOf  map[string]string          // dead node -> the hub its former neighbors were connected to
 
 	// order is the succession order: after the leader fails, the first
 	// live node in it becomes the leader. It starts as the sorted IDs of
@@ -34,16 +36,17 @@ type membership struct {
 	failureTimeout    time.Duration
 }
 
-// SetGraph sets the whole graph (e.g. from a topology file). Its nodes
-// become the initial members. Call it before Run.
+// SetGraph takes the initial members from a graph (e.g. a topology
+// file): its nodes. The edges are not kept: the node knows only its own
+// neighbors, and the leader learns the rest from heartbeats. Call it
+// before Run.
 func (n *Node) SetGraph(g map[string][]string) {
-	n.mem.graph = copyGraph(g)
-	n.mem.graph[n.ID] = n.neighborList()
 	n.mem.members = map[string]bool{n.ID: true}
-	for id := range n.mem.graph {
+	for id := range g {
 		n.mem.members[id] = true
 	}
 	n.mem.order = n.memberList()
+	n.resetLeaderGraph()
 }
 
 // isLeader reports whether this node is the leader.
@@ -144,7 +147,7 @@ func (n *Node) heartbeatTick() {
 
 	// Neighbors and work counters for the leader; send adds our
 	// computation, for a leader that has not heard of it yet.
-	hb := transport.Msg{Type: transport.TypeHeartbeat, Neighbors: n.neighborList(),
+	hb := transport.Msg{Type: transport.TypeHeartbeat, Neighbors: n.neighborList(), Down: n.lostList(),
 		Pending: len(n.app.Pending), Processed: n.app.Processed}
 	n.send(n.mem.leader, hb)
 
@@ -192,7 +195,10 @@ func (n *Node) removeMember(id string, failed bool, deadInc int64) {
 	}
 	n.log.Info(event, "lc", n.clock.Tick(), "node", id, "members", n.memberList())
 
-	n.repairAfter(id)
+	if n.isLeader() {
+		n.noteGone(id) // the repair follows (repairIfNeeded)
+	}
+	n.dropNeighbor(id)
 	n.cleanupAfter(id, failed)
 }
 
@@ -221,10 +227,12 @@ func (n *Node) onHeartbeat(m transport.Msg) {
 		n.log.Info("NODE_UP", "lc", n.clock.Now(), "node", m.From, "members", n.memberList())
 	}
 	n.mem.lastSeen[m.From] = time.Now()
+	n.mem.heard[m.From] = true
 	n.noteCompute(m)
 	n.noteReport(m)
 
-	// The heartbeat may be older than our last repair: drop dead nodes.
+	// The sender's neighbors. The heartbeat may be older than our last
+	// repair: drop dead nodes; the next one brings the new edges.
 	var nbs []string
 	for _, nb := range m.Neighbors {
 		if n.mem.members[nb] {
@@ -232,28 +240,30 @@ func (n *Node) onHeartbeat(m transport.Msg) {
 		}
 	}
 	n.mem.graph[m.From] = nbs
+	for _, dead := range m.Down { // lost neighbors, waiting for a repair
+		n.noteLost(m.From, dead)
+	}
 
 	n.send(m.From, n.heartbeatAck())
 }
 
 // heartbeatAck is the leader's answer to a HEARTBEAT: members, order,
-// dead nodes, graph, and whether the computation has ended.
+// dead nodes, and whether the computation has ended. No graph: a node
+// knows only its own neighbors.
 func (n *Node) heartbeatAck() transport.Msg {
 	return transport.Msg{
 		Type:    transport.TypeHeartbeatAck,
 		Members: n.memberList(),
 		Order:   slices.Clone(n.mem.order),
 		Down:    sortedKeys(n.mem.down),
-		Graph:   copyGraph(n.mem.graph),
 
 		Terminated: n.term.terminated, // about our computation, which send adds
 		Solutions:  n.term.total,
 	}
 }
 
-// onHeartbeatAck takes the members, the graph and the leader from the
-// leader's answer. Nodes the leader declared dead are removed (and the
-// graph repaired) first, with our own graph, before it is replaced.
+// onHeartbeatAck takes the members and the leader from the leader's
+// answer. Nodes the leader declared dead are removed first.
 func (n *Node) onHeartbeatAck(m transport.Msg) {
 	if slices.Contains(m.Down, n.ID) && !slices.Contains(m.Members, n.ID) {
 		n.restart(m.From, "HEARTBEAT_ACK lists this node as dead")
@@ -271,13 +281,14 @@ func (n *Node) onHeartbeatAck(m transport.Msg) {
 	for _, id := range m.Members {
 		n.addMember(id)
 	}
-	n.mem.graph = copyGraph(m.Graph)
-	n.mem.graph[n.ID] = n.neighborList() // our own neighbors we know best
 	if len(m.Order) > 0 {
 		n.mem.order = slices.Clone(m.Order)
 	}
 
 	if n.mem.leader != m.From {
+		if n.isLeader() {
+			n.resetLeaderGraph() // no longer the leader: forget the graph
+		}
 		n.mem.leader = m.From
 		n.log.Info("LEADER_CHANGED", "lc", n.clock.Now(), "leader", m.From)
 	}

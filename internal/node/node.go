@@ -26,6 +26,7 @@ const defaultStepInterval = 500 * time.Millisecond
 type Node struct {
 	ID        string
 	Neighbors map[string]bool
+	lost      map[string]bool // former neighbors that died or left, until the leader's REPAIR (repair.go)
 
 	tr             transport.Transport
 	msgs           <-chan transport.Msg // from the transport; nil while killed, so nothing is taken from the queue
@@ -95,6 +96,7 @@ func New(id string, neighbors []string, tr transport.Transport, log *slog.Logger
 	n := &Node{
 		ID:        id,
 		Neighbors: neighMap,
+		lost:      make(map[string]bool),
 		tr:        tr,
 		log:       log,
 		cmds:      make(chan func()),
@@ -185,6 +187,7 @@ func (n *Node) Run(ctx context.Context) error {
 		// KEEPER_SYNC.
 		n.rollbackIfNeeded()
 		n.syncKeepers()
+		n.repairIfNeeded()
 		if n.exit {
 			n.log.Info("LEFT", "lc", n.clock.Tick())
 			return nil
@@ -327,6 +330,8 @@ func (n *Node) dispatch(m transport.Msg) {
 		n.onJoinAck(m)
 	case transport.TypeConnect:
 		n.onConnect(m)
+	case transport.TypeRepair:
+		n.onRepair(m)
 	case transport.TypeLeave:
 		n.onLeave(m)
 	case transport.TypeNodeLeft:

@@ -22,7 +22,7 @@ type Status struct {
 	HeartbeatInterval   string              `json:"heartbeatInterval"`   // for information, e.g. "1s"
 	FailureTimeout      string              `json:"failureTimeout"`      // for information, e.g. "6s"
 	ElectionTimeout     string              `json:"electionTimeout"`     // for information, e.g. "3s"
-	Graph               map[string][]string `json:"graph"`               // this node's copy of the graph
+	Graph               map[string][]string `json:"graph"`               // leader: the whole graph; others: only their own entry
 	LastSnapshotAborted int                 `json:"lastSnapshotAborted"` // ID, 0 if none
 
 	Epoch                  int `json:"epoch"`                  // raised by every rollback

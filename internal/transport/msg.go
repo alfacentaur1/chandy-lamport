@@ -22,6 +22,7 @@ const (
 	TypeHeartbeat    MsgType = "HEARTBEAT"     // node -> leader, carries the node's neighbors and work counters
 	TypeHeartbeatAck MsgType = "HEARTBEAT_ACK" // leader -> node, carries the live members, the graph and termination
 	TypeNodeDown     MsgType = "NODE_DOWN"     // leader -> all, Node is the dead node
+	TypeRepair       MsgType = "REPAIR"        // leader -> a node that lost neighbors Down: Neighbors is the hub to connect to (none for the hub)
 	TypeFenced       MsgType = "FENCED"        // leader -> a node it declared dead that still talks: restart and join again
 
 	// Bully election, also sent directly to node IDs. Nodes are ranked
@@ -38,7 +39,7 @@ const (
 	TypeJoin         MsgType = "JOIN"          // new node -> via or leader, Node is via
 	TypeJoinRedirect MsgType = "JOIN_REDIRECT" // via -> new node, Node is the leader ("" = election, retry later); with Joining: via joins itself
 	TypeJoinAck      MsgType = "JOIN_ACK"      // leader -> new node: members, order, graph, epoch, neighbors, N
-	TypeConnect      MsgType = "CONNECT"       // leader -> new neighbor, Node is the new node
+	TypeConnect      MsgType = "CONNECT"       // leader -> new neighbor after a join, or repaired node -> hub: Node is the new neighbor
 	TypeLeave        MsgType = "LEAVE"         // leaving node -> heir -> leader, Node is the leaving node
 	TypeLeaveAck     MsgType = "LEAVE_ACK"     // leader -> leaving node
 	TypeNodeLeft     MsgType = "NODE_LEFT"     // leader (or the leaving leader) -> all, Node left the system
@@ -51,29 +52,28 @@ const CollectorID = "collector"
 // It is encoded as JSON. Fields that a message type does not use
 // are left empty and omitted from the JSON.
 type Msg struct {
-	From       string              `json:"from"`                 // sender ID (IP:port) - unique
-	Type       MsgType             `json:"type"`                 // message type
-	Clock      int                 `json:"clock"`                // Lamport timestamp
-	Inc        int64               `json:"inc,omitempty"`        // sender's incarnation (start time in ns, new after /revive or FENCED)
-	Seq        uint64              `json:"seq,omitempty"`        // sender's message number in its incarnation, 1, 2, ...: duplicates are dropped
-	Compute    Compute             `json:"compute,omitzero"`     // computation the message belongs to (TASK, WORK_REQUEST, MARK, SNAPSHOT_RESULT, COMPUTE_START, HEARTBEAT, HEARTBEAT_ACK, JOIN_ACK, ROLLBACK, KEEPER_SYNC)
-	Epoch      int                 `json:"epoch,omitempty"`      // TASK, WORK_REQUEST, MARK, SNAPSHOT_RESULT, ROLLBACK, JOIN_ACK: epoch of the sender; KEEPER_SYNC: of the snapshot
-	SnapshotID int                 `json:"snapshotId,omitempty"` // MARK, KEEPER_SYNC, and to discard stale messages; JOIN_ACK: the newest snapshot ID the leader knows
-	Boards     [][]int             `json:"boards,omitempty"`     // TASK: boards handed over; ROLLBACK: boards of dead nodes
-	Neighbors  []string            `json:"neighbors,omitempty"`  // HEARTBEAT: sender's neighbors; JOIN_ACK: new node's neighbors
-	N          int                 `json:"n,omitempty"`          // TASK, ROLLBACK: board size
-	Snapshot   *SnapshotResult     `json:"snapshot,omitempty"`   // SNAPSHOT_RESULT, ROLLBACK: the receiver's saved part
-	Members    []string            `json:"members,omitempty"`    // HEARTBEAT_ACK, JOIN_ACK, SNAPSHOT_RESULT, ROLLBACK: live nodes; KEEPER_SYNC: the keepers
-	Order      []string            `json:"order,omitempty"`      // HEARTBEAT_ACK, JOIN_ACK: succession order (who becomes leader after whom)
-	Node       string              `json:"node,omitempty"`       // NODE_DOWN, NODE_LEFT, CONNECT, LEAVE: that node; JOIN: via; JOIN_REDIRECT: the leader (with Joining: the node the sender joins through)
-	Down       []string            `json:"down,omitempty"`       // HEARTBEAT_ACK: nodes the leader declared dead
-	DeadInc    int64               `json:"deadInc,omitempty"`    // NODE_DOWN: the incarnation of Node that died; its messages are dropped from now on
-	Graph      map[string][]string `json:"graph,omitempty"`      // HEARTBEAT_ACK, JOIN_ACK: leader's copy of the graph
-	Solutions  int                 `json:"solutions,omitempty"`  // ROLLBACK: solutions of dead nodes; TASK: solutions of a leaving node; HEARTBEAT_ACK: total after termination
-	Pending    int                 `json:"pending,omitempty"`    // HEARTBEAT: boards waiting at the sender
-	Processed  int                 `json:"processed,omitempty"`  // HEARTBEAT: boards the sender has processed
-	Terminated bool                `json:"terminated,omitempty"` // HEARTBEAT_ACK: the leader detected termination
-	Joining    bool                `json:"joining,omitempty"`    // JOIN_REDIRECT: the sender is joining itself; Members: the nodes it may join through
+	From       string          `json:"from"`                 // sender ID (IP:port) - unique
+	Type       MsgType         `json:"type"`                 // message type
+	Clock      int             `json:"clock"`                // Lamport timestamp
+	Inc        int64           `json:"inc,omitempty"`        // sender's incarnation (start time in ns, new after /revive or FENCED)
+	Seq        uint64          `json:"seq,omitempty"`        // sender's message number in its incarnation, 1, 2, ...: duplicates are dropped
+	Compute    Compute         `json:"compute,omitzero"`     // computation the message belongs to (TASK, WORK_REQUEST, MARK, SNAPSHOT_RESULT, COMPUTE_START, HEARTBEAT, HEARTBEAT_ACK, JOIN_ACK, ROLLBACK, KEEPER_SYNC)
+	Epoch      int             `json:"epoch,omitempty"`      // TASK, WORK_REQUEST, MARK, SNAPSHOT_RESULT, ROLLBACK, JOIN_ACK: epoch of the sender; KEEPER_SYNC: of the snapshot
+	SnapshotID int             `json:"snapshotId,omitempty"` // MARK, KEEPER_SYNC, and to discard stale messages; JOIN_ACK: the newest snapshot ID the leader knows
+	Boards     [][]int         `json:"boards,omitempty"`     // TASK: boards handed over; ROLLBACK: boards of dead nodes
+	Neighbors  []string        `json:"neighbors,omitempty"`  // HEARTBEAT: sender's neighbors; JOIN_ACK: new node's neighbors; REPAIR: the hub
+	N          int             `json:"n,omitempty"`          // TASK, ROLLBACK: board size
+	Snapshot   *SnapshotResult `json:"snapshot,omitempty"`   // SNAPSHOT_RESULT, ROLLBACK: the receiver's saved part
+	Members    []string        `json:"members,omitempty"`    // HEARTBEAT_ACK, JOIN_ACK, SNAPSHOT_RESULT, ROLLBACK: live nodes; KEEPER_SYNC: the keepers
+	Order      []string        `json:"order,omitempty"`      // HEARTBEAT_ACK, JOIN_ACK: succession order (who becomes leader after whom)
+	Node       string          `json:"node,omitempty"`       // NODE_DOWN, NODE_LEFT, CONNECT, LEAVE: that node; JOIN: via; JOIN_REDIRECT: the leader (with Joining: the node the sender joins through)
+	Down       []string        `json:"down,omitempty"`       // HEARTBEAT_ACK: nodes the leader declared dead; HEARTBEAT: sender's lost neighbors, not repaired yet; REPAIR: the dead nodes repaired
+	DeadInc    int64           `json:"deadInc,omitempty"`    // NODE_DOWN: the incarnation of Node that died; its messages are dropped from now on
+	Solutions  int             `json:"solutions,omitempty"`  // ROLLBACK: solutions of dead nodes; TASK: solutions of a leaving node; HEARTBEAT_ACK: total after termination
+	Pending    int             `json:"pending,omitempty"`    // HEARTBEAT: boards waiting at the sender
+	Processed  int             `json:"processed,omitempty"`  // HEARTBEAT: boards the sender has processed
+	Terminated bool            `json:"terminated,omitempty"` // HEARTBEAT_ACK: the leader detected termination
+	Joining    bool            `json:"joining,omitempty"`    // JOIN_REDIRECT: the sender is joining itself; Members: the nodes it may join through
 
 	Parts map[string]SnapshotResult `json:"parts,omitempty"` // KEEPER_SYNC: every node's part of the snapshot
 }

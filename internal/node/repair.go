@@ -1,101 +1,187 @@
 package node
 
-import "slices"
+import (
+	"maps"
+	"slices"
+	"strings"
 
-// Topology repair after a node failure.
+	"chandy-lamport-global-snapshot/internal/transport"
+)
+
+// Topology repair after a node failure, computed by the leader.
 //
-// Every live node has a copy of the graph. When node X dies, each node
-// computes the same repair from its own copy, without more messages:
+// A node knows only its own neighbors. The leader alone holds the graph:
+// every node sends its neighbors in each HEARTBEAT, and the leader applies
+// the edges it decides itself (join, repair).
 //
-//	S   = former neighbors of X that are still live
+// When node X dies (or leaves), a node that had X as a neighbor drops it
+// and keeps it as "lost" (Node.lost). It reports its lost neighbors in
+// every HEARTBEAT until the leader repairs them. The leader computes:
+//
+//	S   = live nodes that lost X (from its graph and the reports)
 //	hub = smallest ID in S
 //	every other node of S gets an edge to hub
 //
-// Both ends of a new edge compute the same thing, so edges stay
-// symmetric, and everything that went through X now goes through hub,
-// so the graph stays connected.
+// and sends REPAIR to every node of S. A node that gets a new neighbor in
+// REPAIR adds it and sends it CONNECT, so the other end adds the edge too,
+// before any other message from it (FIFO). The hub gets its REPAIR last:
+// if the leader dies while sending, the hub still reports X as lost, so the
+// next leader picks the same hub for the rest.
+//
+// Everything that went through X now goes through hub, so the graph stays
+// connected. Nodes that died together are repaired in one batch (S is the
+// union over all of them): two adjacent dead nodes, e.g. a parent and its
+// child in a tree, would otherwise split the graph.
+//
+// A new leader knows only its own neighbors. It repairs once it has heard
+// a HEARTBEAT from every member, so its graph and the reports are complete.
 
-// repairAfter repairs the graph after dead was removed from members.
-// A second call for the same node does nothing.
-func (n *Node) repairAfter(dead string) {
-	former := n.formerNeighbors(dead)
-
-	// repaired?
-	if _, ok := n.mem.graph[dead]; !ok && len(former) == 0 && !n.Neighbors[dead] {
-		return // already repaired, or never known
+// dropNeighbor removes dead from our neighbors and keeps it as lost until
+// the leader's REPAIR.
+func (n *Node) dropNeighbor(dead string) {
+	if !n.Neighbors[dead] {
+		return
 	}
-
-	// former neighbors of X that are still live
-	var live []string // S
-	for _, id := range former {
-		if id != dead && n.mem.members[id] {
-			live = append(live, id)
-		}
-	}
-
-	// my neighbor? true -> delete him
-	changed := false
-	if n.Neighbors[dead] {
-		delete(n.Neighbors, dead)
-		n.log.Info("NEIGHBOR_DOWN", "lc", n.clock.Tick(), "node", dead)
-		changed = true
-	}
-
-	// Connect the live former neighbors of dead through hub. With fewer than
-	// two of them there is nothing to connect (dead was a leaf).
-	//before:   A   B   C          after:   B ─ A ─ C
-	//			 \  |  /
-	//				X
-	if len(live) > 1 {
-		hub := live[0] // smallest ID, live is sorted
-		for _, id := range live[1:] {
-			// Every node records the new edge in its copy of the graph.
-			addEdge(n.mem.graph, hub, id)
-
-			// Only the two ends of the edge add each other as neighbors.
-			switch n.ID {
-			case hub:
-				changed = n.addNeighbor(id, dead, hub) || changed
-			case id:
-				changed = n.addNeighbor(hub, dead, hub) || changed
-			}
-		}
-	}
-
-	removeNode(n.mem.graph, dead)
-	n.mem.graph[n.ID] = n.neighborList()
-	if changed {
-		n.log.Info("TOPOLOGY", "lc", n.clock.Now(), "neighbors", n.neighborList())
-	}
+	delete(n.Neighbors, dead)
+	n.lost[dead] = true
+	n.log.Info("NEIGHBOR_DOWN", "lc", n.clock.Tick(), "node", dead)
+	n.syncOwnEdges()
 }
 
-// addNeighbor adds an edge to id made by the repair after dead. It
-// returns false if the edge already existed.
-func (n *Node) addNeighbor(id, dead, hub string) bool {
-	if n.Neighbors[id] {
-		return false
+// lostList returns the lost neighbors, sorted.
+func (n *Node) lostList() []string {
+	return slices.Sorted(maps.Keys(n.lost))
+}
+
+// syncOwnEdges updates our own entry in the leader's graph.
+func (n *Node) syncOwnEdges() {
+	n.mem.graph[n.ID] = n.neighborList()
+}
+
+// noteGone runs on the leader when dead was removed from the members: it
+// records who lost dead as a neighbor and removes dead from the graph.
+func (n *Node) noteGone(dead string) {
+	by := n.mem.lostBy[dead]
+	if by == nil {
+		by = make(map[string]bool)
+		n.mem.lostBy[dead] = by
 	}
-	n.Neighbors[id] = true
-	n.log.Info("EDGE_ADDED", "lc", n.clock.Tick(), "with", id,
-		"reason", "repair after "+dead, "hub", hub)
+	for _, id := range n.mem.graph[dead] {
+		by[id] = true
+	}
+	for id, nbs := range n.mem.graph {
+		if slices.Contains(nbs, dead) {
+			by[id] = true
+		}
+	}
+	if n.Neighbors[dead] || n.lost[dead] {
+		by[n.ID] = true
+	}
+	delete(by, dead)
+	delete(n.mem.hubOf, dead) // a new failure: repair it again
+	delete(n.mem.heard, dead)
+	removeNode(n.mem.graph, dead)
+}
+
+// noteLost runs on the leader for each lost neighbor a HEARTBEAT reports.
+// If that failure was repaired already, the sender missed it (its
+// heartbeat was older than the repair, or it learned of the failure
+// later): it gets the same hub. Otherwise it waits for the next batch.
+func (n *Node) noteLost(from, dead string) {
+	if hub, ok := n.mem.hubOf[dead]; ok && n.mem.members[hub] {
+		m := transport.Msg{Type: transport.TypeRepair, Down: []string{dead}}
+		if hub != from {
+			m.Neighbors = []string{hub}
+			addEdge(n.mem.graph, hub, from)
+		}
+		n.sendOrApply(from, m)
+		return
+	}
+	by := n.mem.lostBy[dead]
+	if by == nil {
+		by = make(map[string]bool)
+		n.mem.lostBy[dead] = by
+	}
+	by[from] = true
+}
+
+// graphReady reports whether the leader has heard a HEARTBEAT from every
+// member since it became the leader, so it knows the whole graph.
+func (n *Node) graphReady() bool {
+	for id := range n.mem.members {
+		if id != n.ID && !n.mem.heard[id] {
+			return false
+		}
+	}
 	return true
 }
 
-// formerNeighbors returns the neighbors of dead in our copy of the
-// graph, sorted. Both directions are read, so a copy that is a bit out
-// of date on one side still gives the full list.
-func (n *Node) formerNeighbors(dead string) []string {
-	list := slices.Clone(n.mem.graph[dead])
-	for id, nbs := range n.mem.graph {
-		if slices.Contains(nbs, dead) {
-			list = append(list, id)
+// repairIfNeeded repairs the graph on the leader once it knows it.
+// Called by Run after every event, so nodes that die in one event (e.g.
+// all members before us in an election) are repaired together.
+func (n *Node) repairIfNeeded() {
+	if len(n.mem.lostBy) == 0 || !n.isLeader() || n.killed || !n.graphReady() {
+		return
+	}
+	dead := slices.Sorted(maps.Keys(n.mem.lostBy))
+	set := make(map[string]bool)
+	for _, d := range dead {
+		for id := range n.mem.lostBy[d] {
+			if n.mem.members[id] {
+				set[id] = true
+			}
 		}
 	}
-	if n.Neighbors[dead] {
-		list = append(list, n.ID)
+	n.mem.lostBy = make(map[string]map[string]bool)
+	live := slices.Sorted(maps.Keys(set)) // S
+	if len(live) == 0 {
+		return
 	}
-	slices.Sort(list)
-	return slices.Compact(list)
+
+	hub := live[0]
+	for _, d := range dead {
+		n.mem.hubOf[d] = hub
+	}
+	for _, id := range live[1:] {
+		addEdge(n.mem.graph, hub, id)
+	}
+	n.log.Info("REPAIR_START", "lc", n.clock.Tick(), "dead", dead, "lostBy", live, "hub", hub)
+
+	// before:   A   B   C          after:   B ─ A ─ C   (hub A)
+	//            \  |  /
+	//               X
+	for _, id := range live[1:] {
+		n.sendOrApply(id, transport.Msg{Type: transport.TypeRepair, Down: dead, Neighbors: []string{hub}})
+	}
+	n.sendOrApply(hub, transport.Msg{Type: transport.TypeRepair, Down: dead}) // last, see above
+}
+
+// sendOrApply sends a REPAIR, or applies it at once if it is for us.
+func (n *Node) sendOrApply(to string, m transport.Msg) {
+	if to == n.ID {
+		m.From = n.ID
+		n.onRepair(m)
+		return
+	}
+	n.send(to, m)
+}
+
+// onRepair applies the leader's REPAIR: the dead nodes are no longer lost,
+// and a new neighbor (the hub) is added and told with CONNECT.
+func (n *Node) onRepair(m transport.Msg) {
+	for _, d := range m.Down {
+		delete(n.lost, d)
+	}
+	reason := "repair after " + strings.Join(m.Down, ",")
+	for _, nb := range m.Neighbors {
+		if nb == n.ID {
+			continue
+		}
+		n.connect(nb, reason)
+		n.send(nb, transport.Msg{Type: transport.TypeConnect, Node: n.ID})
+	}
+	n.log.Info("REPAIR_RECV", "lc", n.clock.Now(), "from", m.From, "dead", m.Down,
+		"neighbors", n.neighborList())
 }
 
 // cleanupAfter cleans up the state that depended on a node that failed
@@ -119,6 +205,19 @@ func (n *Node) cleanupAfter(dead string, failed bool) {
 	} else {
 		n.epochMembers = slices.DeleteFunc(slices.Clone(n.epochMembers),
 			func(id string) bool { return id == dead })
+	}
+}
+
+// resetLeaderGraph starts the leader's view of the graph with only our own
+// neighbors; the others come with their heartbeats. Lost neighbors we
+// know of wait for the repair.
+func (n *Node) resetLeaderGraph() {
+	n.mem.graph = map[string][]string{n.ID: n.neighborList()}
+	n.mem.heard = make(map[string]bool)
+	n.mem.lostBy = make(map[string]map[string]bool)
+	n.mem.hubOf = make(map[string]string)
+	for d := range n.lost {
+		n.mem.lostBy[d] = map[string]bool{n.ID: true}
 	}
 }
 

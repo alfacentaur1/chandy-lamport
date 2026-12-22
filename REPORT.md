@@ -7,7 +7,7 @@ Repository: https://gitlab.fel.cvut.cz/B261_B2M32DSVA/kopecfi3/-/tree/release/1.
 ## What a node remembers
 
 - **Identity:** ID = `IP:port` (the port is also its REST API), its incarnation and message sequence number (against duplicates and stale messages), a Lamport clock.
-- **Topology:** its neighbors, a copy of the whole graph, the live members, the leader, the succession order, the nodes declared dead.
+- **Topology:** its neighbors (and neighbors lost to a failure until the repair), the live members, the leader, the succession order, the nodes declared dead. Only the leader holds the whole graph, built from the neighbors every node sends in its heartbeats.
 - **Computation:** the computation ID `(Lamport time of the start, node, N)`, a stack of unfinished boards, the solutions found, the epoch (raised by every rollback).
 - **Snapshot:** the saved local state and the incoming channels being recorded. The leader and its successor (the *keepers*) also hold the last complete snapshot.
 
@@ -38,7 +38,7 @@ Invariant: solutions in the snapshot + solutions of the remaining boards (also t
 ## Failures and topology recovery
 
 - **Detection:** nodes send the leader a heartbeat every second. A node silent for longer than `FAILURE_TIMEOUT` (6 s, 10 s on the VMs) is declared dead by the leader, which broadcasts NODE_DOWN. When the leader fails, the others notice and run a bully election, won by the first node in the succession order.
-- **Graph repair:** the live neighbors of the dead node are connected through the one with the smallest ID. Every node computes this itself, deterministically, so all of them end up with the same graph.
+- **Graph repair:** computed by the leader. The live neighbors of the dead node are connected through the one with the smallest ID (the hub). The leader sends REPAIR to each of them; a node told to connect to the hub sends it CONNECT. Nodes lost by a failure are reported in heartbeats until repaired, so a new leader (which starts knowing only its own neighbors) learns them and finishes the repair.
 - **Rollback:** the leader raises the epoch and sends everyone the last complete snapshot; the work of the dead nodes is split among the live ones. Messages from an older epoch are dropped. Without a snapshot the computation starts again.
 - **Kill / revive:** `/kill` cuts the node off from messages while its REST keeps running. `/revive` creates a new incarnation, purges the queue, and the node joins again through the leader.
 - **Join / leave:** on a join the leader gives the new node the two neighbors with the fewest edges. On a leave the node hands its work to a neighbor, and no rollback is needed.

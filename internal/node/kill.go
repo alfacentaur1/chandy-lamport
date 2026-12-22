@@ -133,8 +133,9 @@ func (n *Node) clearState() {
 
 	n.elect = election{timeout: n.elect.timeout}
 	n.Neighbors = make(map[string]bool)
+	n.lost = make(map[string]bool)
 	n.mem.members = map[string]bool{n.ID: true}
-	n.mem.graph = map[string][]string{n.ID: nil}
+	n.resetLeaderGraph()
 	n.mem.order = []string{n.ID}
 	n.deadInc = make(map[string]int64) // what it knew of dead incarnations is gone too
 	n.joinedInc = make(map[string]int64)

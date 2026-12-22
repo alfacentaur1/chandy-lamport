@@ -262,7 +262,7 @@ func (n *Node) onJoin(m transport.Msg) {
 	for _, nb := range nbs {
 		addEdge(n.mem.graph, id, nb)
 		if nb == n.ID {
-			n.connect(id)
+			n.connect(id, "join")
 		} else {
 			n.send(nb, transport.Msg{Type: transport.TypeConnect, Node: id})
 		}
@@ -280,7 +280,6 @@ func (n *Node) sendJoinAck(id string, nbs []string) {
 		Epoch:     n.epoch,
 		Members:   n.memberList(),
 		Order:     slices.Clone(n.mem.order),
-		Graph:     copyGraph(n.mem.graph),
 		Neighbors: slices.Clone(nbs),
 		// the newest snapshot ID it knows: a snapshot started on the new
 		// node must be newer, or the others drop its MARKs as old
@@ -318,24 +317,30 @@ func (n *Node) pickNeighbors(id, via string) []string {
 	return nbs
 }
 
-// onConnect adds the edge to a new node, as the leader decided.
+// onConnect adds an edge the leader decided: from the leader after a
+// join (Node is the new node), or from a repaired node that was told to
+// connect to us as its hub (Node is that node).
 func (n *Node) onConnect(m transport.Msg) {
-	n.connect(m.Node)
+	reason := "join"
+	if m.Node == m.From {
+		reason = "repair"
+	}
+	n.connect(m.Node, reason)
 }
 
 // connect adds id as a neighbor. A running snapshot is aborted: its
 // channels no longer match the graph.
-func (n *Node) connect(id string) {
+func (n *Node) connect(id, reason string) {
 	n.addMember(id)
+	if n.Neighbors[id] {
+		return
+	}
 	if n.snapshotActive() {
-		n.abortSnapshot("join")
+		n.abortSnapshot(reason)
 	}
-	if !n.Neighbors[id] {
-		n.Neighbors[id] = true
-		n.log.Info("EDGE_ADDED", "lc", n.clock.Tick(), "with", id, "reason", "join")
-	}
-	addEdge(n.mem.graph, n.ID, id)
-	n.mem.graph[n.ID] = n.neighborList()
+	n.Neighbors[id] = true
+	n.log.Info("EDGE_ADDED", "lc", n.clock.Tick(), "with", id, "reason", reason)
+	n.syncOwnEdges()
 }
 
 // onJoinRedirect sends JOIN to the leader, or waits a moment and tries
@@ -368,12 +373,12 @@ func (n *Node) onJoinAck(m transport.Msg) {
 		n.mem.members[id] = true
 	}
 	n.mem.order = slices.Clone(m.Order)
-	n.mem.graph = copyGraph(m.Graph)
 	n.Neighbors = make(map[string]bool)
 	for _, nb := range m.Neighbors {
 		n.Neighbors[nb] = true
 	}
-	n.mem.graph[n.ID] = n.neighborList()
+	n.lost = make(map[string]bool)
+	n.resetLeaderGraph() // only our own neighbors
 	n.mem.lastAck = time.Now()
 	n.mem.down = make(map[string]bool)
 	n.elect = election{timeout: n.elect.timeout}

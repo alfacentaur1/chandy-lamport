@@ -14,9 +14,9 @@ import (
 // repaired returns nil when the live nodes agree after a failure:
 //   - every live node has the same members (the live nodes), the same
 //     leader (the smallest live ID) and no election running,
-//   - every live node has the same copy of the graph,
 //   - the graph made of the live nodes' Neighbors is valid (symmetric,
-//     connected, no dead neighbor) and equals that copy.
+//     connected, no dead neighbor) and equals the leader's graph,
+//   - every other node knows only its own neighbors and has none lost.
 func (c *cluster) repaired() error {
 	alive := c.alive()
 	leader := c.leader
@@ -24,7 +24,7 @@ func (c *cluster) repaired() error {
 		leader = alive[0]
 	}
 	actual := make(topology.Graph) // from n.Neighbors
-	var copies []map[string][]string
+	graphs := make(map[string]map[string][]string)
 	for _, id := range alive {
 		st, err := c.nodes[id].Status()
 		if err != nil {
@@ -34,18 +34,35 @@ func (c *cluster) repaired() error {
 			return fmt.Errorf("%s: leader %q, members %v", id, st.Leader, st.Members)
 		}
 		actual[id] = st.Neighbors
-		copies = append(copies, st.Graph)
+		graphs[id] = st.Graph
 	}
 
 	if err := topology.Validate(actual); err != nil {
 		return fmt.Errorf("neighbors: %w", err)
 	}
-	for i, g := range copies {
-		if !sameGraph(g, actual) {
-			return fmt.Errorf("%s: graph copy %v, neighbors %v", alive[i], g, actual)
+	if !sameGraph(graphs[leader], actual) {
+		return fmt.Errorf("leader %s: graph %v, neighbors %v", leader, graphs[leader], actual)
+	}
+	for _, id := range alive {
+		if id == leader {
+			continue
+		}
+		want := map[string][]string{id: actual[id]}
+		if !sameGraph(graphs[id], want) {
+			return fmt.Errorf("%s: knows %v, want only its own neighbors", id, graphs[id])
+		}
+		if lost := c.nodes[id].lostNow(); len(lost) > 0 {
+			return fmt.Errorf("%s: lost neighbors %v not repaired", id, lost)
 		}
 	}
 	return nil
+}
+
+// lostNow returns the node's lost neighbors, read in its event loop.
+func (n *Node) lostNow() []string {
+	var l []string
+	n.Do(func() { l = n.lostList() })
+	return l
 }
 
 // sameGraph compares two graphs, ignoring the order of neighbors.
@@ -137,6 +154,36 @@ func TestRepairTreeRootEdges(t *testing.T) {
 	}
 	if !sameGraph(st.Graph, want) {
 		t.Errorf("graph = %v, want %v", st.Graph, want)
+	}
+}
+
+// An inner node of Tree(7,2) dies: n1 had n0, n3, n4. The leader n0
+// computes S = {n0, n3, n4}, hub n0, and sends REPAIR; n3 and n4 connect
+// to n0. The others know only their own neighbors.
+func TestRepairTreeInnerEdges(t *testing.T) {
+	c := startCluster(t, topology.Tree(nodeIDs(7), 2))
+	c.waitRepaired(t, "start")
+	c.stop("n1")
+	c.waitRepaired(t, "repair")
+
+	want := topology.Graph{
+		"n0": {"n2", "n3", "n4"},
+		"n2": {"n0", "n5", "n6"},
+		"n3": {"n0"}, "n4": {"n0"}, "n5": {"n2"}, "n6": {"n2"},
+	}
+	st, err := c.nodes["n0"].Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameGraph(st.Graph, want) {
+		t.Errorf("leader graph = %v, want %v", st.Graph, want)
+	}
+	st, err = c.nodes["n3"].Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameGraph(st.Graph, topology.Graph{"n3": {"n0"}}) {
+		t.Errorf("n3 knows %v, want only its own neighbors", st.Graph)
 	}
 }
 

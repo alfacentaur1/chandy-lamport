@@ -777,7 +777,7 @@ components:
           description: How long an election waits for OK and for COORDINATOR, e.g. "3s".
         graph:
           type: object
-          description: This node's copy of the graph of live nodes (node -> its neighbors).
+          description: On the leader, the graph of live nodes (node -> its neighbors), built from heartbeats. On other nodes only their own entry; they know just their neighbors.
           additionalProperties:
             type: [array, "null"]
             items: {type: string}

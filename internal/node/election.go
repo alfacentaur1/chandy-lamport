@@ -67,6 +67,9 @@ func (n *Node) startElection() {
 func (n *Node) becomeCoordinator() {
 	n.elect.electing = false
 	n.elect.waitingCoordinator = false
+	if n.mem.leader != n.ID {
+		n.resetLeaderGraph() // learned from the members' heartbeats; repairs wait for all of them
+	}
 	n.mem.leader = n.ID
 
 	now := time.Now()
@@ -156,6 +159,9 @@ func (n *Node) onCoordinator(m transport.Msg) {
 	}
 
 	old := n.mem.leader
+	if old == n.ID {
+		n.resetLeaderGraph() // no longer the leader: forget the graph
+	}
 	n.elect.electing = false
 	n.elect.waitingCoordinator = false
 	n.mem.leader = m.From

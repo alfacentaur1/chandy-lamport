@@ -50,7 +50,7 @@ Everything here is taken from the code and scripts in this repository. Reference
 |---|---|---|
 | `-id` | `""` (required) | Node ID, e.g. `10.0.0.5:8081`. |
 | `-neighbors` | `""` | Comma-separated neighbor IDs. |
-| `-topology` | `""` | Topology JSON file. The neighbors of `-id` come from it, and the node learns the whole graph and all members (`main.go`). |
+| `-topology` | `""` | Topology JSON file. The neighbors of `-id` come from it, and the node learns all members; it keeps only its own edges (`main.go`). |
 | `-join` | `""` | Join a running system through this node ID. Cannot be combined with `-topology` or `-neighbors` (`main.go`). |
 | `-v` | `false` | Debug log level: also logs every sent and received message. |
 | `-log-dir` | `logs` (env `LOG_DIR`) | Directory for `<id>.log`. May be a folder shared by several machines (section 7). |
@@ -195,7 +195,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
   | `heartbeatInterval` | e.g. `"1s"`. |
   | `failureTimeout` | e.g. `"6s"`. |
   | `electionTimeout` | e.g. `"3s"`. |
-  | `graph` | This node's copy of the graph. |
+  | `graph` | On the leader the whole graph of live nodes; on other nodes only their own entry. |
   | `lastSnapshotAborted` | ID of the last aborted snapshot, 0 if none. |
   | `epoch` | Raised by every rollback. |
   | `lastCompleteSnapshotId` | Set only on the leader and its successor; 0 if none. |
@@ -316,7 +316,7 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 **Who picks the two neighbors**
 - The leader does, in `pickNeighbors` (`join.go`).
 - First `via`, if it is a live member and not X itself.
-- Then the live members (the leader included) with the fewest neighbors in the leader's graph copy, smallest ID on a tie, until there are 2. With too few members there are fewer neighbors.
+- Then the live members (the leader included) with the fewest neighbors in the leader's graph, smallest ID on a tie, until there are 2. With too few members there are fewer neighbors.
 
 **While joining** (`join.go`)
 - TASK, WORK_REQUEST, MARK and SNAPSHOT_RESULT are held back until JOIN_ACK.
@@ -405,11 +405,14 @@ All of them take the node IDs as arguments (no hard-coded ports), start the comp
 - The leader on LEAVE (`leave.go`).
 - Every node on NODE_LEFT (`leave.go`).
 
-**`repairAfter(dead)`** (`internal/node/repair.go`)
-- S = the former neighbors of `dead` that are still live, sorted. The hub is the smallest ID in S. Every other node of S gets an edge to the hub.
-- Every node changes its own copy of the graph. Only the two ends of a new edge add each other as neighbors.
-- Logs: `NEIGHBOR_DOWN` (if `dead` was a neighbor), `EDGE_ADDED` (`reason="repair after <dead>"`), `TOPOLOGY`.
-- Calling it a second time for the same node does nothing.
+**Graph repair** (`internal/node/repair.go`), computed by the leader
+- A node knows only its own neighbors. Only the leader holds the graph: every HEARTBEAT carries the sender's neighbors, and the leader adds the edges it decides itself (join, repair).
+- `dropNeighbor(dead)` on every node: if `dead` was a neighbor, it is removed and kept as *lost* (`NEIGHBOR_DOWN`). Lost neighbors go in every HEARTBEAT (`Down`) until the leader repairs them.
+- `noteGone(dead)` on the leader: records the nodes that had `dead` as a neighbor (from its graph) and removes `dead` from the graph. Reports of lost neighbors in heartbeats are added (`noteLost`).
+- `repairIfNeeded` on the leader after every event, once it has heard a HEARTBEAT from every member since it became the leader: S = the live nodes that lost any of the dead nodes, sorted (all dead nodes in one batch, so a parent and its child dying together do not split a tree). The hub is the smallest ID in S. Logs `REPAIR_START`.
+- Every other node of S gets REPAIR with the hub; it adds the hub and sends it CONNECT, so the hub adds the edge too. The hub gets REPAIR last, without a new neighbor. Logs `EDGE_ADDED` (`reason="repair after <dead>"` and `reason="repair"` on the hub), `REPAIR_RECV`.
+- A lost neighbor reported after its repair (an older heartbeat, or a node that learned of the failure later) gets REPAIR with the same hub.
+- A new leader starts with only its own neighbors and repairs once all members have sent a heartbeat.
 - It is the same for failed nodes and nodes that left.
 
 **`cleanupAfter(dead, failed)`** (`repair.go`)

@@ -165,7 +165,7 @@ func run() error {
 	tr.SetClock(n.Clock)
 	rabbit.SetClock(n.Clock)
 	if graph != nil {
-		n.SetGraph(graph) // every node knows the whole graph and all members
+		n.SetGraph(graph) // the members; the node keeps only its own edges
 	}
 	if *joinVia != "" {
 		n.SetJoin(*joinVia) // the leader sends the members and neighbors
