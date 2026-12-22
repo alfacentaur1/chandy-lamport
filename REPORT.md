@@ -2,7 +2,7 @@
 
 Go, RabbitMQ (a cluster of three brokers, quorum queues), REST API. Five nodes on three VMs.
 Running and testing: `README.md`.
-Repository: https://gitlab.fel.cvut.cz/B261_B2M32DSVA/kopecfi3/-/tree/release/1.0 (branch `release/1.0`, tag `1.0`).
+Repository: https://gitlab.fel.cvut.cz/B261_B2M32DSVA/kopecfi3/-/tree/release/1.0 (branch `release/1.0`, tag `1.1`).
 
 ## What a node remembers
 

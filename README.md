@@ -10,7 +10,7 @@ be delayed, and every log line carries a Lamport timestamp.
 The short report for the submission: [`REPORT.md`](REPORT.md).
 
 Repository: https://gitlab.fel.cvut.cz/B261_B2M32DSVA/kopecfi3/-/tree/release/1.0
-(branch `release/1.0`, tag `1.0`).
+(branch `release/1.0`, tag `1.1`).
 
 ## Requirements
 
