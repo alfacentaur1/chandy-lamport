@@ -5,4 +5,5 @@ bin/
 .claude/
 CLAUDE.local.md
 deploy/topology.json
+deploy/topology-tree7.json
 .vm/
